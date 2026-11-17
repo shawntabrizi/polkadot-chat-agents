@@ -18,11 +18,80 @@ authenticate; container-scoped native file tools and Bash can access it.
 | `codex` | the `codex` CLI | OpenAI models | ChatGPT / Codex login |
 | `opencode` | the `opencode` CLI | many providers via `--model provider/model` | `opencode auth login` |
 | `kimi` | the `kimi` CLI | Kimi (Moonshot) models via `-m <alias>` | `kimi login` |
+| `parity` | bot-core's own `brains/parity-proxy.mjs` | every model on Parity's LLM proxy (`parity/…` on Parity GPUs, `openrouter/…`) | a proxy key in `~/.llm-proxy/env.sh` ([parity-ai-user-setup](https://github.com/paritytech/parity-ai-user-setup)) |
 | `echo` | bot-core itself (repeats the message) | — | none |
 | `bridge` | an agent framework over the HTTP bridge | — | the framework's |
 
 `opencode` is the many-models path — one engine reaches Anthropic, OpenAI,
 Google, xAI, OpenRouter, local models, and more.
+
+## The `parity` brain
+
+`--brain parity` talks to Parity's LLM proxy directly: one HTTPS call per turn
+to `/v1/chat/completions`, the conversation kept on disk under the workspace
+(`.pca/parity-sessions/`), so the bot remembers a chat the way the CLI brains
+do with `--resume`. It needs no agent CLI and has no tools: it is a chat
+brain. `--model` picks any id the proxy serves; the default is
+`parity/deepseek-v4.1-flash`, which runs on Parity's own GPU and costs nothing.
+
+The key comes from the file the parity-ai-user-setup script writes
+(`~/.llm-proxy/env.sh`), or from `BOT_PARITY_PROXY_KEYFILE`; the proxy URL
+from `BOT_PARITY_PROXY_URL` (default `https://ai.labs.paritytech.io/v1`).
+pca deliberately strips secret-looking variables from a brain's environment,
+so the key is read from a file, never passed through it.
+
+`brains/parity-proxy.mjs` is also the smallest example of **bringing your own
+harness**: a brain is a process that gets the prompt as its last argument,
+plus `--resume <id>`, `--model <name>` and `--append-system-prompt <text>`
+(pca's operator context and persona), and prints claude-shaped stream-json —
+an `init` line with the session id, optional `stream_event` text deltas, an
+`assistant` message and a `result`. Point `BOT_AI_CMD` at any program that
+speaks that and pca runs it as the brain, with the same session resume,
+placeholders, live replies and in-chat commands.
+
+## The `feedback` brain (T3ams only)
+
+`--brain feedback` turns a T3ams agent into a bug-report intake. A person
+describes a problem in a DM or by mentioning the agent in a channel and the
+agent files it, replying with the link. In a DM it asks at most one question,
+and only when it cannot tell what went wrong; it never asks about frequency,
+platform or steps. After filing it offers to attach the person's **client
+info**. T3ams shows that request as a consent card: the person can preview the
+report (app and SDK versions, network, host capabilities, app state, recent
+journeys and log lines — redacted on their device, never key material, message
+text or other people's names) and share it or decline. A shared report is
+attached to the issue as a comment.
+
+Mentioned in a channel (`@t3ams-admin this response is wrong`), the agent
+skips the interview: it files right away from the complaint and the chat
+before it (the thread, or the channel's last 30 messages, quoted in a
+collapsed block), replies with the link in the mention's thread, and offers
+the client-info card; a shared report is attached to the issue as a comment.
+A mention that is not a report (a greeting, "you alive?") gets a one-line
+answer and no issue. Follow-ups in that thread reach the agent without
+another @mention: it answers when spoken to, adds new detail about the same
+problem to the issue as a comment, and stays quiet on "thanks".
+
+Issues follow `.github/ISSUE_TEMPLATE/bug_report.yml` of the target repo
+(Summary, Steps to Reproduce, Expected, Actual, Environment, Logs in a
+collapsed block, Additional Context) and carry `bug`, `lives-in:t3ams` and an
+`area:*` label when the repo defines them.
+
+Configuration, all read from files or plain settings:
+
+| Variable | Meaning |
+| --- | --- |
+| `BOT_FEEDBACK_REPO` | `owner/name` to file into. Unset: the agent drafts but cannot file. |
+| `BOT_GITHUB_TOKEN_FILE` | File holding a token with `issues: write` on that repo (default `~/.config/pca/github-token`). |
+| `BOT_PARITY_PROXY_KEYFILE`, `BOT_PARITY_PROXY_URL`, `BOT_AI_MODEL` | As for the `parity` brain; intake runs on the proxy. |
+
+Any OpenAI-compatible endpoint works in place of the proxy: e.g. OpenRouter with `BOT_PARITY_PROXY_URL=https://openrouter.ai/api/v1`, the key in `BOT_PARITY_PROXY_KEYFILE` and `BOT_AI_MODEL=deepseek/deepseek-v4.1-flash`.
+
+Each conversation's state (stage, transcript, draft ticket, shared report)
+lives under `<state dir>/feedback/`, so a restart resumes where it was. The
+model only writes replies and ticket fields; when to ask for client info and
+when to file are decided by `brains/feedback.mjs`. Other transports do not
+carry the client-info cards, so this brain only runs on the T3ams transport.
 
 ## Operator context and persona
 

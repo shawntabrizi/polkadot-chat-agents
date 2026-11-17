@@ -69,6 +69,7 @@ import {
 import { assertT3amsSdkContract } from "./transports/t3ams/t3ams-sdk-contract.mjs";
 import { runT3amsLoopbackProbe } from "./transports/t3ams/t3ams-doctor.mjs";
 import { deriveT3amsIdentityFromSeed } from "./transports/t3ams/t3ams-identity.mjs";
+import { T3AMS_DEFAULT_REGISTRY_ADDRESS, buildT3amsAgentRuntime, typecheckT3amsAgentRuntime } from "./transports/t3ams/runtime/build.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BOT_CORE_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, "package.json"), "utf8")).version;
@@ -169,7 +170,7 @@ const NODE_IMAGE = "node:22.22.0-slim@sha256:dd9d21971ec4395903fa6143c2b9267d048
 const HERMES_IMAGE = "nousresearch/hermes-agent@sha256:9c841866021c54c4596849f6135717e8a4d52ba510b7f52c50aef1de1a283973";
 // Cap container log growth on a VPS (json-file grows unbounded by default).
 const LOG_OPTS = `    logging:\n      driver: json-file\n      options: { max-size: "10m", max-file: "3" }\n`;
-const BRAINS = ["echo", "claude", "codex", "opencode", "kimi", "bridge"];
+const BRAINS = ["echo", "claude", "codex", "opencode", "kimi", "parity", "feedback", "bridge"];
 const DEFAULT_TRANSPORT = "polkadot-app";
 const TRANSPORTS = [DEFAULT_TRANSPORT, "t3ams"];
 // Brains that call a model and therefore spend your quota — never left open by default.
@@ -2756,53 +2757,28 @@ async function cmdT3ams(args, flags = {}) {
     fail(`That checkout has no dependencies installed yet. Run (cd ${wsRoot} && npm install) once, then re-run this command.`);
   }
 
-  step("Building the T3ams SDK (@t3ams/bcts)…");
-  const build = spawnSync("npm", ["run", "build"], { cwd: bctsDir, encoding: "utf8" });
-  if (build.status !== 0) {
-    const tail = `${build.stdout ?? ""}\n${build.stderr ?? ""}`.trim().split("\n").slice(-12).join("\n  ");
-    fail(`The @t3ams/bcts build failed:\n  ${tail}`);
-  }
-
-  const packDir = fs.mkdtempSync(path.join(os.tmpdir(), "pca-bcts-"));
+  step("Building the T3ams agent runtime (the app's MLS messaging stack, headless)…");
   try {
-    const pack = spawnSync("npm", ["pack", "--pack-destination", packDir], { cwd: bctsDir, encoding: "utf8" });
-    const tarballName = (pack.stdout ?? "").trim().split("\n").at(-1);
-    if (pack.status !== 0 || !tarballName?.endsWith(".tgz")) {
-      fail(`Could not pack @t3ams/bcts: ${(pack.stderr ?? "").trim().split("\n").at(-1) ?? "npm pack failed"}`);
-    }
-
-    step("Installing it into bot-core…");
-    // --no-save on purpose: the tarball isn't retrievable from the registry, so
-    // recording it as a dependency would break npm ci for everyone else.
-    // --ignore-scripts: the tarball is already built, and one of its
-    // dependencies (@blockchaincommons/dcbor) ships an install-time script that
-    // references a file missing from its own package, which aborts the install.
-    const install = spawnSync(
-      "npm",
-      ["--prefix", HERE, "install", "--no-save", "--package-lock=false", "--ignore-scripts", path.join(packDir, tarballName)],
-      { encoding: "utf8" },
-    );
-    if (install.status !== 0) {
-      const tail = (install.stderr ?? "").trim().split("\n").slice(-6).join("\n  ");
-      fail(`Could not install the SDK into ${HERE}:\n  ${tail}`);
-    }
-  } finally {
-    fs.rmSync(packDir, { recursive: true, force: true });
+    typecheckT3amsAgentRuntime({ spaRoot: wsRoot });
+    await buildT3amsAgentRuntime({
+      spaRoot: wsRoot,
+      // Outside node_modules: npm prunes anything it did not install there.
+      outDir: path.join(HERE, ".t3ams-runtime"),
+      registryAddress: process.env.T3AMS_REGISTRY_ADDRESS?.trim() || T3AMS_DEFAULT_REGISTRY_ADDRESS,
+      network: process.env.T3AMS_NETWORK?.trim() || "paseo-next-v2",
+    });
+  } catch (error) {
+    fail(`The T3ams agent runtime build failed: ${String(error?.message ?? error).split("\n").slice(0, 12).join("\n  ")}`);
   }
 
-  // Importing is the real requirement (same check deploy uses): a packed SDK
-  // whose transitive dependency fails to load must fail here, not at run time.
-  const check = await inspectT3amsSdkForDeploy("t3ams");
-  if (!check.ok) fail(check.message);
-  const version = JSON.parse(fs.readFileSync(path.join(HERE, "node_modules", "@t3ams", "bcts", "package.json"), "utf8")).version;
-  ok(`T3ams SDK ready (@t3ams/bcts ${version}). pca run and pca deploy will pick it up from here.`);
-  note("Re-run this command after updating the T3ams checkout, or after npm ci in bot-core.");
+  ok("T3ams agent runtime ready. pca run and pca deploy will pick it up from here.");
+  note("Re-run this command after updating the T3ams checkout.");
 }
 
 function usage() {
   console.log(`pca — Polkadot Chat Agents
 
-  pca create <botname> [--brain echo|claude|codex|opencode|kimi|bridge] [--transport polkadot-app|t3ams] [--owner <your username or address>] [--public] [--network devnet] [--username name]
+  pca create <botname> [--brain echo|claude|codex|opencode|kimi|parity|feedback|bridge] [--transport polkadot-app|t3ams] [--owner <your username or address>] [--public] [--network devnet] [--username name]
   pca register <name> [--again]        finish/retry registration; --again re-registers a bot the chain forgot
                                        (a reset or a migration; the old number is tried first, then a new one)
   pca run <name> [--model <m>] [--allowed-tools <read,write,bash,web,subagents|all>] [--tool-scope workspace|container] [--greet]
