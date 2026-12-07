@@ -25,6 +25,8 @@ import {
   encodeOpaqueBotInfoMessage,
   encodeOpaqueButtonPressMessage,
   encodeOpaqueCapabilitiesMessage,
+  encodeCompactionBatch,
+  encodeOpaqueCompactedMessagesMessage,
   encodeOpaqueDeletedMessage,
   encodeOpaqueEditedMessage,
   encodeOpaqueGroupInfoMessage,
@@ -309,7 +311,6 @@ describe("transport e2e", { concurrency: 8 }, () => {
           await alice.sendRaw(poisonMessage());
           const sent = await alice.send(text);
           await alice.reply((m) => textOf(m) === `Echo: ${text}`, { label: `echo of ${text}` });
-          await alice.delivered(sent.messageId);
         }
         assert.ok(bot.events.filter((e) => e.event === "BOT_UNDECODABLE_MESSAGES").length >= 1, "the poison was seen and skipped");
         assert.deepEqual(bot.events.filter((e) => e.event === "BOT_RECEIVED_TEXT").map((e) => e.chars), ["follow-one".length, "follow-two".length]);
@@ -1411,7 +1412,6 @@ describe("transport e2e", { concurrency: 8 }, () => {
       const spec = tmpFile(stateDir, "spec.txt", bytes);
       const sent = await alice.attach(spec, "here is the spec");
       const answer = await alice.reply((m) => textOf(m).includes("here is the spec"), { label: "the prompt echoed back" });
-      await alice.delivered(sent.messageId);
       // The prompt references a private per-turn copy, not the media store;
       // that copy is removed once the engine has completed.
       const m = /saved at (\S+)/.exec(textOf(answer));
@@ -1750,6 +1750,93 @@ describe("transport e2e", { concurrency: 8 }, () => {
     }
   });
 
+  // Chat-spec RFC 0002 as the phones ship it: a request too big for one
+  // statement arrives as a compactedMessages reference to one HOP entry. The
+  // bot ACKs the reference, expands the entry, answers every message in it
+  // once (a resend of the reference changes nothing), acks the HOP entry,
+  // and tells the peer when an entry can never be read.
+  test("compacted messages: expanded and answered once; a lost entry is reported to the peer", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const hop = node.daemon.hop;
+      const alice = await startPersona(node);
+      await alice.open("compaction opener");
+      await alice.reply((m) => textOf(m) === "Echo: compaction opener");
+
+      const ref = hop.putCompaction(encodeCompactionBatch([
+        encodeOpaqueTextMessage({ messageId: "CMP-1", timestamp: Date.now(), text: "compacted one" }),
+        encodeOpaqueTextMessage({ messageId: "CMP-2", timestamp: Date.now() + 1, text: "compacted two" }),
+      ]));
+      const commit = remoteMessage(encodeOpaqueCompactedMessagesMessage({ messageId: "CMP-REF-1", ...ref }));
+      await alice.sendRaw(commit);
+      await alice.reply((m) => textOf(m) === "Echo: compacted one", { label: "the first compacted message answered" });
+      await alice.reply((m) => textOf(m) === "Echo: compacted two", { label: "the second compacted message answered" });
+      const expanded = await bot.waitFor((e) => e.event === "BOT_COMPACTION_EXPANDED", { label: "the expansion" });
+      assert.deepEqual([expanded.messages, expanded.source, expanded.acked], [2, "claim", true]);
+      assert.ok(hop.acked.has(`0x${bytesToHex(ref.identifier)}`), "the HOP entry is acked after the expansion");
+
+      // The same reference again (a phone resend): deduped, nothing re-runs.
+      await alice.sendRaw(commit);
+      await alice.send("after the resend");
+      await alice.reply((m) => textOf(m) === "Echo: after the resend");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_COMPACTION_RECEIVED").length, 1, "the resend is deduped");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_RECEIVED_TEXT").length, 3, "two compacted and one after (the opener is BOT_RECEIVED_OPENER)");
+
+      // An entry gone from the pool and never promoted: final, reported once.
+      const lost = hop.putCompaction(encodeCompactionBatch([encodeOpaqueTextMessage({ messageId: "CMP-3", timestamp: Date.now(), text: "never seen" })]));
+      hop.expire(lost.identifier);
+      await alice.sendRaw(remoteMessage(encodeOpaqueCompactedMessagesMessage({ messageId: "CMP-REF-2", ...lost })));
+      await bot.waitFor((e) => e.event === "BOT_COMPACTION_UNAVAILABLE", { label: "the give-up" });
+      await alice.reply((m) => /could not load/.test(textOf(m) ?? ""), { label: "the peer is told" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_UNSUPPORTED_CONTENT").length, 0);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // The reference is the only copy of the compacted messages once the
+  // carrying request is ACKed: it must survive a crash before the expansion.
+  test("compacted messages: a reference journaled before kill -9 is expanded after the restart", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    let bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const hop = node.daemon.hop;
+      const alice = await startPersona(node);
+      await alice.open("crash opener");
+      await alice.reply((m) => textOf(m) === "Echo: crash opener");
+
+      const ref = hop.putCompaction(encodeCompactionBatch([
+        encodeOpaqueTextMessage({ messageId: "CRASH-1", timestamp: Date.now(), text: "survives the crash" }),
+      ]));
+      // Hold the claim so the kill lands after the ACK and before the expansion.
+      hop.faults.delay({ ms: 60_000, hash: `0x${bytesToHex(ref.identifier)}` });
+      const claimsBefore = hop.rpcCalls.filter((c) => c.method === "hop_claim").length;
+      await alice.sendRaw(remoteMessage(encodeOpaqueCompactedMessagesMessage({ messageId: "CRASH-REF", ...ref })));
+      await bot.waitFor((e) => e.event === "BOT_COMPACTION_RECEIVED", { label: "the reference journaled and ACKed" }); // logged after the ACK
+      await waitFor(() => hop.rpcCalls.filter((c) => c.method === "hop_claim").length > claimsBefore, { label: "the claim in flight" });
+      await bot.stop("SIGKILL");
+
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      assert.equal(state.compactions?.length, 1, "the reference is journaled");
+      assert.equal((await alice.incoming()).filter((m) => textOf(m) === "Echo: survives the crash").length, 0, "the kill landed before the answer");
+
+      bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+      const restored = await bot.waitFor((e) => e.event === "BOT_STATE_RESTORED", { label: "BOT_STATE_RESTORED" });
+      assert.equal(restored.compactions, 1);
+      await alice.reply((m) => textOf(m) === "Echo: survives the crash", { label: "the compacted message answered after the restart" });
+      await bot.waitFor((e) => e.event === "BOT_COMPACTION_EXPANDED", { label: "the expansion" });
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   // Spec 0008 catch-up: a peer from before the bot had a document (no `bs`)
   // gets botInfo with the bot's next reply, without asking, and only once
   // per version; an edit of botinfo.json triggers exactly one more.
@@ -1825,7 +1912,6 @@ describe("transport e2e", { concurrency: 8 }, () => {
       const id = sent.content.attachments[0].identifier.slice(2);
       await bot.waitFor((e) => e.event === "BOT_RECEIVED_TEXT" && e.chars === "crash photo".length, { label: "crash photo received" });
       await bot.waitFor((e) => e.event === "BOT_MEDIA_DOWNLOADED", { label: "BOT_MEDIA_DOWNLOADED" });
-      await alice.delivered(sent.messageId);
       await bot.stop("SIGKILL");
 
       const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));

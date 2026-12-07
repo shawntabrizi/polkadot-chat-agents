@@ -26,6 +26,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { getPublicKey, secretFromSeed, sign as sr25519Sign } from "@scure/sr25519";
+import { cidOf } from "./attachment-crypto.mjs";
 
 const textEncoder = new TextEncoder();
 const CLAIM_CONTEXT = textEncoder.encode("hop-claim-v1:");
@@ -451,6 +452,126 @@ export async function uploadP2PFile({
     rpc?.close();
     await handle.close();
   }
+}
+
+// ── Compaction entries (chat-spec RFC 0002, open PR #4) ─────────────────────
+// A phone that cannot fit a request in one statement uploads the messages as
+// ONE HOP entry and sends a compactedMessages reference instead. The entry is
+// the versioned inline root around the batch; a chunked root is refused (the
+// phones never split one batch, and Android treats a chunked one as
+// terminal). Fetch order mirrors Android HopService.fetchEntry: hop_claim on
+// the sender's node; on NotFound (1004), bitswap_v1_get of the entry's
+// Bulletin CID on the sender's node, then on each trusted node.
+//
+// hop_ack is NOT sent here: the caller acks once the expanded messages are
+// persisted (the returned `ack`), so a crash in between re-claims the entry
+// instead of losing it. An entry found through bitswap has nothing to ack.
+//
+// Errors carry `retryable`: false means the entry can never be read (it is
+// gone from every source, or it is malformed); true means try again later.
+export const HOP_NOT_FOUND_CODE = 1004;
+export const BITSWAP_NOT_FOUND_CODE = -32810;
+const BITSWAP_INVALID_CID_CODE = -32602;
+const COMPACTION_INLINE_MAX_BYTES = HOP_CHUNK_PLAINTEXT_BYTES - INLINE_MARGIN;
+
+const compactionError = (message, retryable) => Object.assign(new Error(message), { retryable });
+
+export async function fetchCompactionEntry({
+  wssUrl,
+  identifier,
+  claimTicket,
+  fallbackNodes = [],
+  maxRpcFrameBytes = 4_500_000,
+  rpcTimeoutMs = 30_000,
+  connectTimeoutMs = 10_000,
+  allowInsecure = false,
+  allowedNodes = null,
+  log = () => {},
+}) {
+  if (claimTicket?.length !== HASH_BYTES) throw compactionError("claim ticket must be 32 bytes", false);
+  if (identifier?.length !== HASH_BYTES) throw compactionError("compaction identifier must be 32 bytes", false);
+  let url;
+  try { url = validateHopUrl(wssUrl, { allowInsecure, allowedNodes }); }
+  catch (error) { throw compactionError(String(error?.message ?? error), false); }
+
+  const encryptionKey = blake2b32(textEncoder.encode("encryption"), claimTicket);
+  const secret = secretFromSeed(blake2b32(textEncoder.encode("signer"), claimTicket));
+  const proofFor = (context) =>
+    toHex(new Uint8Array([1, ...sr25519Sign(secret, blake2b32(new Uint8Array([...context, ...identifier])))]));
+  const callTimeoutMs = hopTimeoutFor(MAX_CHUNK_CIPHERTEXT, rpcTimeoutMs);
+  const withRpc = async (nodeUrl, fn) => {
+    const rpc = makeRpc(await openSocket(nodeUrl, connectTimeoutMs), callTimeoutMs, maxRpcFrameBytes);
+    try { return await fn(rpc); } finally { rpc.close(); }
+  };
+  const verified = (hex) => {
+    if (typeof hex !== "string") return null;
+    const clean = hex.trim().replace(/^0x/i, "");
+    if (clean.length > MAX_CHUNK_CIPHERTEXT * 2) return null;
+    const blob = fromHex(hex);
+    return Buffer.compare(blake2b32(blob), identifier) === 0 ? blob : null;
+  };
+
+  let encrypted = null;
+  let source = null;
+  try {
+    encrypted = await withRpc(url, async (rpc) => verified(await rpc.call("hop_claim", claimParams({
+      dialect: "legacy",
+      rawHash: toHex(identifier),
+      signature: proofFor(CLAIM_CONTEXT),
+    }))));
+    if (!encrypted) throw compactionError("compaction entry hash mismatch", true);
+    source = "claim";
+  } catch (error) {
+    if (error?.code !== HOP_NOT_FOUND_CODE) {
+      if (error?.retryable != null) throw error;
+      // Any other refusal or transport failure: the entry may still be in the
+      // pool, so retry later (Android: Retryable).
+      throw compactionError(`hop_claim failed: ${String(error?.message ?? error)}`, true);
+    }
+  }
+
+  if (!encrypted) {
+    const nodes = [url.toString()];
+    for (const node of fallbackNodes) {
+      try {
+        const u = validateHopUrl(node, { allowInsecure, allowedNodes }).toString();
+        if (!nodes.includes(u)) nodes.push(u);
+      } catch { /* an untrusted fallback is skipped */ }
+    }
+    const cid = cidOf(identifier);
+    let sawRetryable = false;
+    for (const node of nodes) {
+      try {
+        const blob = await withRpc(new URL(node), async (rpc) => verified(await rpc.call("bitswap_v1_get", [cid])));
+        if (blob) { encrypted = blob; source = "bitswap"; break; }
+        log("HOP_COMPACTION_BITSWAP_MISMATCH", { host: new URL(node).hostname });
+      } catch (error) {
+        if (error?.code === BITSWAP_NOT_FOUND_CODE) continue;
+        if (error?.code === BITSWAP_INVALID_CID_CODE) throw compactionError("bitswap refused the compaction CID", false);
+        sawRetryable = true;
+        log("HOP_COMPACTION_BITSWAP_FAILED", { host: new URL(node).hostname, error: String(error?.message ?? error) });
+      }
+    }
+    if (!encrypted) {
+      throw sawRetryable
+        ? compactionError("compaction entry not available yet", true)
+        : compactionError("compaction entry is gone from the pool and from Bulletin", false);
+    }
+  }
+
+  let root;
+  try { root = decodeRoot(chacha20Poly1305Decrypt(encryptionKey, encrypted), COMPACTION_INLINE_MAX_BYTES); }
+  catch (error) { throw compactionError(`unreadable compaction entry: ${String(error?.message ?? error)}`, false); }
+  if (root.layout !== "versioned" || !root.inline) throw compactionError("compaction entry is not an inline batch", false);
+
+  const ack = source === "claim"
+    ? () => withRpc(url, (rpc) => rpc.call("hop_ack", claimParams({
+      dialect: "legacy",
+      rawHash: toHex(identifier),
+      signature: proofFor(ACK_CONTEXT),
+    }))).then(() => true, () => false)
+    : async () => false;
+  return { batch: root.inline, source, ack };
 }
 
 // Download and decrypt one attachment. Returns the plaintext bytes.

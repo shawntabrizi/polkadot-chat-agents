@@ -860,6 +860,88 @@ function decodeFileVariantAt(bytes, offset, budget) {
   };
 }
 
+// compactedMessages (19), chat-spec RFC 0002 (open PR #4) as both phone apps
+// ship it (Android ChatMessageStatementContent.CompactionCommit, iOS
+// CompactedMessagesContent): when a request would exceed the statement size
+// limit (50 KiB since 2026-11-30), the sender uploads the messages to a HOP
+// node and sends this reference instead. The HOP entry is the versioned
+// inline root (00 00 ++ Vec<u8>) holding a SCALE Vec<Vec<u8>> of whole
+// message encodings, in send order (decodeCompactionBatch).
+export const COMPACTED_MESSAGES_CONTENT_KIND = 19;
+// One HOP entry: a 2 MB chunk minus the 64-byte envelope margin.
+export const COMPACTION_BATCH_MAX_BYTES = 2_000_000 - 64;
+const MAX_MESSAGES_PER_COMPACTION_BATCH = 4_096;
+
+function decodeCompactionCommitAt(bytes, offset) {
+  const identifier = scaleDecodeBytesAt(bytes, offset, 32, "compaction claim identifier");
+  if (identifier.value.length !== 32) throw new Error("compaction claim identifier must be 32 bytes");
+  const claimTicket = scaleDecodeBytesAt(bytes, identifier.offset, 32, "compaction claim ticket");
+  if (claimTicket.value.length !== 32) throw new Error("compaction claim ticket must be 32 bytes");
+  const node = decodeNodeEndpointAt(bytes, claimTicket.offset);
+  return {
+    value: {
+      identifier: identifier.value,
+      identifierHex: normalizeHex(bytesToHex(identifier.value)),
+      claimTicket: claimTicket.value,
+      wssUrl: node.value,
+    },
+    offset: node.offset,
+  };
+}
+
+// A whole compactedMessages message, as a phone sends it. The bot never
+// compacts its own sends; this exists for tests and the sandbox phone.
+export function encodeOpaqueCompactedMessagesMessage({ messageId = makeAppUuid(), timestamp = chatTimestampNow(), identifier, claimTicket, wssUrl }) {
+  if (identifier?.length !== 32) throw new Error("compaction claim identifier must be 32 bytes");
+  if (claimTicket?.length !== 32) throw new Error("compaction claim ticket must be 32 bytes");
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(COMPACTED_MESSAGES_CONTENT_KIND),
+      scaleEncodeBytes(identifier),
+      scaleEncodeBytes(claimTicket),
+      Uint8Array.of(0),
+      scaleEncodeString(wssUrl),
+    ),
+  });
+}
+
+// A compaction entry's plaintext from opaque (length-prefixed) messages, as a
+// phone builds it. For tests and the sandbox phone.
+export function encodeCompactionBatch(opaques) {
+  return concatBytes(scaleCompactEncodeLength(opaques.length), ...opaques);
+}
+
+// The plaintext of a compaction entry: SCALE Vec<Vec<u8>>, each item one whole
+// message encoding. Decoded per message like a request batch (one undecodable
+// message does not hurt the rest), but with the entry's own limits: a
+// compacted message can be larger than any message a statement could carry,
+// which is why it was compacted. Each message gets a fresh vector budget.
+// A nested compactedMessages item is returned as is; the caller expands it.
+export function decodeCompactionBatch(bytes) {
+  if (!(bytes instanceof Uint8Array)) throw new Error("compaction batch must be bytes");
+  if (bytes.length > COMPACTION_BATCH_MAX_BYTES) throw new Error("compaction batch exceeds one HOP entry");
+  const decoded = scaleDecodeArrayAt(
+    bytes,
+    0,
+    (data, itemOffset) => {
+      const opaque = scaleDecodeBytesAt(data, itemOffset, COMPACTION_BATCH_MAX_BYTES, "compacted message");
+      let message;
+      try {
+        message = decodeRemoteMessage(opaque.value, newScaleVectorBudget());
+      } catch (error) {
+        message = { kind: "undecodable", error: error instanceof Error ? error.message : String(error) };
+      }
+      return { value: message, offset: opaque.offset };
+    },
+    MAX_MESSAGES_PER_COMPACTION_BATCH,
+    "compaction batch",
+  );
+  if (decoded.offset !== bytes.length) throw new Error("compaction batch has trailing bytes");
+  return decoded.value;
+}
+
 function decodeNodeEndpointAt(bytes, offset) {
   const tag = bytes[offset];
   if (tag !== 0) {
@@ -2833,6 +2915,16 @@ function decodeRemoteMessage(bytes, budget) {
       timestamp: Number(timestamp.value),
       kind: "leftChat",
       offset,
+    };
+  }
+  if (contentKind === COMPACTED_MESSAGES_CONTENT_KIND) {
+    const ref = decodeCompactionCommitAt(bytes, offset);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "compactedMessages",
+      ...ref.value,
+      offset: ref.offset,
     };
   }
   return {
