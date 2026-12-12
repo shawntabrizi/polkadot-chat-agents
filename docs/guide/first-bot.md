@@ -49,12 +49,14 @@ Paseo Next v2 remains a complete named profile:
 pca create mycoolbot --network paseo --brain claude --owner <your-app-username-or-SS58-address>
 ```
 
-Paseo uses `https://identity.dotspark.app` and the same automatic wallet-proof
-authentication as Devnet. No operator token is needed.
+Paseo uses `https://identity.parity-prod.parity.io`, the identity service the
+Polkadot app uses there, and the same automatic wallet-proof authentication as
+Devnet. No operator token is needed.
 
-For an existing Paseo bot created with the old backend, update only
-`backendUrl` in `~/.pca/bots/<name>/config.json` to
-`https://identity.dotspark.app`, then run `pca register <name> --again`.
+For an existing Paseo bot that registered through `https://identity.dotspark.app`
+(a retired test service whose registrations never reached the chain), update
+only `backendUrl` in `~/.pca/bots/<name>/config.json` to
+`https://identity.parity-prod.parity.io`, then run `pca register <name> --again`.
 Keep its keys and other settings. This submits the pending identity to the
 new backend; the username number may change if it is already taken.
 

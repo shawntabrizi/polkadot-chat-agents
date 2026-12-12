@@ -1287,7 +1287,7 @@ test("Paseo create and re-registration authenticate without an operator token", 
     const original = globalThis.fetch;
     globalThis.fetch = (input, options) => {
       const url = new URL(String(input));
-      if (url.origin === "https://identity.dotspark.app") {
+      if (url.origin === "https://identity.parity-prod.parity.io") {
         return original(${JSON.stringify(local)} + url.pathname + url.search, options);
       }
       if (url.origin === ${JSON.stringify(local)}) return original(input, options);
