@@ -33,7 +33,10 @@ export const PASEO = Object.freeze({
   peopleEndpoints: Object.freeze([
     "wss://paseo-people-next-system-rpc.polkadot.io",
   ]),
-  identityBackendUrl: "https://identity.dotspark.app",
+  // The identity service the Polkadot app (Trinity) uses on Paseo Next.
+  // identity.dotspark.app reports the same attester account (0xb6b08cb3…5403)
+  // but is a retired test deployment: its claims never reach the chain.
+  identityBackendUrl: "https://identity.parity-prod.parity.io",
   identityRegistrationAuth: "client-proof",
   bulletin: Object.freeze({
     name: "Bulletin Paseo Next v2",

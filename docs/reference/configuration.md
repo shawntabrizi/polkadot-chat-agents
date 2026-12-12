@@ -248,7 +248,7 @@ Named profiles are deliberately complete rather than aliases for one RPC:
 | Profile | People RPC | Identity backend | Bulletin / HOP |
 |---|---|---|---|
 | `devnet` (default) | `wss://people-paseo.rotko.net` (with the other Products Devnet community RPCs as fallbacks) | `https://polkadot-app.api.polkadotcommunity.foundation` | `wss://bullet.sik.rocks` plus the Products Devnet HOP node set |
-| `paseo` | `wss://paseo-people-next-system-rpc.polkadot.io` | `https://identity.dotspark.app` | `wss://paseo-bulletin-next-rpc.polkadot.io` and the two `paseo-hop-next-*` nodes |
+| `paseo` | `wss://paseo-people-next-system-rpc.polkadot.io` | `https://identity.parity-prod.parity.io` | `wss://paseo-bulletin-next-rpc.polkadot.io` and the two `paseo-hop-next-*` nodes |
 | `sandbox` | the daemon's store node (`pcs up`, read at create time) | the daemon's control API | the daemon's HOP node (`ws://` on loopback; saved as `hopUrl`, written as `BOT_HOP_UPLOAD_NODE`/`BOT_HOP_ALLOWED_NODES`; the bot's upload signer is registered for the sandbox's Bulletin allowance) |
 
 Devnet and Paseo registration normally need no environment credential: `pca` obtains a

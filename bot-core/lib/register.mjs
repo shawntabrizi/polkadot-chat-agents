@@ -26,12 +26,6 @@ export { withTimeout };
 
 const MSG_PREFIX = "pop:people-lite:register using";
 
-export const DEFAULT_BACKENDS = {
-  devnet: "https://polkadot-app.api.polkadotcommunity.foundation",
-  paseo: "https://identity.dotspark.app",
-  summit: "https://polkadot-app.api.polkadotcommunity.foundation",
-};
-
 const enc = new TextEncoder();
 const hexToBytes = (hex) => {
   const clean = String(hex).trim().replace(/^0x/i, "");

@@ -52,7 +52,6 @@ import {
   toolPolicySummary,
 } from "./lib/tool-policy.mjs";
 import {
-  DEFAULT_BACKENDS,
   acquireIdentitySession,
   searchUsernames,
   registerIdentity,
@@ -1013,7 +1012,7 @@ async function cmdCreate(name, flags) {
   const fileDeliveryProfile = FILE_DELIVERY_PROFILES[networkProfile] ?? null;
   const backendUrl = flags.backend
     ? String(flags.backend)
-    : sandboxUrl ?? profile?.identityBackendUrl ?? DEFAULT_BACKENDS.paseo;
+    : sandboxUrl ?? profile?.identityBackendUrl ?? PASEO.identityBackendUrl;
   const allowInputs = [
     ...String(flags.allow ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     ...(flags.owner ? [String(flags.owner)] : []),
