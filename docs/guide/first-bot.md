@@ -51,7 +51,8 @@ pca create mycoolbot --network paseo --brain claude --owner <your-app-username-o
 
 Paseo uses `https://identity.parity-prod.parity.io`, the identity service the
 Polkadot app uses there, and the same automatic wallet-proof authentication as
-Devnet. No operator token is needed.
+Devnet. No operator token is needed. If the service puts the registration in a
+queue, `pca` shows its place while it waits.
 
 For an existing Paseo bot that registered through `https://identity.dotspark.app`
 (a retired test service whose registrations never reached the chain), update

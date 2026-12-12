@@ -37,7 +37,7 @@ every command, including `project`, `model`, and `storage`.
 | `--network devnet` | create | Use Polkadot Products Devnet (the default). Username authentication and matching testnet file-delivery setup are automatic. |
 | `--network paseo` | create | Use Paseo Next v2. Its People, identity, Bulletin, HOP, and storage settings remain available as a complete named profile. |
 | `--no-register` | create | Create the identity locally; complete registration later with `pca register`. |
-| `--wait <seconds>` | create, register | How long to wait for on-chain registration confirmation. |
+| `--wait <seconds>` | create, register | How long to wait for on-chain registration confirmation, including time the claim spends in the identity service's queue. |
 | `--again` / `--new-number` | register | Re-register after a chain reset. The Paseo Next backend keeps the old username as assigned and refuses its number to a second claim (`409 Preferred digits NN already taken`), so `--new-number` lets it assign a fresh one; the account and keys do not change. |
 | `--host <ssh>` | deploy, logs, status, stop | Target server (saved after first deploy). |
 | `--harness openclaw or hermes` | deploy | Agent framework for a bridge bot. |
