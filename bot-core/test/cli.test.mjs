@@ -968,15 +968,17 @@ test("create --digits asks the identity backend's search whether the number is t
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const backend = `http://127.0.0.1:${server.address().port}`;
+  // A claim reads the chain's signing context first: keep that read off the live chain.
+  const env = { PCA_PEOPLE_DIRECTORY_URL: backend, PCA_NO_UPDATE_CHECK: "1" };
   try {
-    let result = await runCliAsync(botsDir, ["create", "takenbot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "07"]);
+    let result = await runCliAsync(botsDir, ["create", "takenbot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "07"], env);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /sandboxbot\.07 is already taken/);
     assert.deepEqual(searches, ["?prefix=sandboxbot&limit=100"], "the stem is searched, the match is exact");
     assert.equal(fs.existsSync(path.join(botsDir, "takenbot")), false, "nothing was created");
 
     // A free number passes the check; the failure that follows is the attester's, after the check.
-    result = await runCliAsync(botsDir, ["create", "freebot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "08"]);
+    result = await runCliAsync(botsDir, ["create", "freebot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "08"], env);
     assert.doesNotMatch(result.stderr, /already taken/);
     assert.match(result.stdout, /Registering your bot on the network/);
     assert.match(result.stdout, /Registration didn't complete: 500/);
@@ -1270,6 +1272,8 @@ test("Paseo create and re-registration authenticate without an operator token", 
     const bot = readBot(botsDir, "paseobot");
     assert.equal(bot.registered, true, result.stdout + result.stderr);
     assert.equal(bot.username, "paseobot.07");
+    // The test directory has no signing context: plain signatures, no dotNS reservation.
+    assert.equal("dotns" in claims[0], false);
 
     consumers.clear();
     result = await runCliAsync(botsDir, ["register", "paseobot", "--again", "--wait", "1"], env);

@@ -1204,12 +1204,16 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
     step("Registering your bot on the network…");
     let result;
     try {
+      // The claim is signed the way the network's People chain checks
+      // signatures, so that is read from the chain first.
+      const signingContext = await withDirectory(config, (directory) => directory.signingContext());
       const identitySession = await identitySessionFor(name, config, secret);
       result = await registerIdentity({
         mnemonic: secret.mnemonic,
         username: wantUsername,
         digits: digits ?? null,
         backendUrl: config.backendUrl,
+        signingContext,
         bandersnatchBin: BANDERSNATCH_BIN,
         identityToken: identitySession?.token,
       });

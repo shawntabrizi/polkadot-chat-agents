@@ -59,6 +59,26 @@ test("the sandbox directory reads the same contract over HTTP, credibility inclu
   assert.equal(await directory.consumerOf(`0x${"11".repeat(32)}`), null);
   assert.equal(await directory.usernameOwner("sandboxbot"), ACCOUNT);
   assert.equal(await directory.usernameOwner("other"), null);
+  assert.equal(await directory.signingContext(), null, "the sandbox checks no signatures");
+});
+
+// The constant is read through the static api: papi decodes it from the
+// runtime's metadata, as hex for a [u8; 32]. A pallet or constant the
+// runtime lacks throws on access there (Products Devnet has no
+// SigningContext); the runtime failing to load rejects the promise.
+test("the chain directory reads PeopleLite.SigningContext, null where the runtime has none, and fails when the runtime does not load", async () => {
+  const CONTEXT = "0x50a0143eac8dc44969947d41ad201c0717c0456425b2631fefdcfbd7b2b23d62";
+  const withConstants = (constants) => ({ ...fakeApi(new Map()), getStaticApis: async () => ({ constants }) });
+  const absent = (what) => new Proxy({}, { get: () => { throw new Error(`Runtime entry Constant(${what}) not found`); } });
+  const paseo = createChainDirectory(withConstants({ PeopleLite: { SigningContext: CONTEXT } }));
+  assert.deepEqual(await paseo.signingContext(), Uint8Array.from(Buffer.from(CONTEXT.slice(2), "hex")));
+  const asBinary = createChainDirectory(withConstants({ PeopleLite: { SigningContext: Binary.fromHex(CONTEXT) } }));
+  assert.equal(Buffer.from(await asBinary.signingContext()).toString("hex"), CONTEXT.slice(2), "the bytes form too");
+  assert.equal(await createChainDirectory(withConstants({ PeopleLite: absent("PeopleLite.SigningContext") })).signingContext(), null);
+  assert.equal(await createChainDirectory(withConstants({ get PeopleLite() { throw new TypeError("Cannot read properties of undefined (reading 'const')"); } })).signingContext(), null);
+  assert.equal(await createChainDirectory(withConstants({ PeopleLite: { SigningContext: "0x1234" } })).signingContext(), null, "not a 32-byte context");
+  const unloaded = createChainDirectory({ ...fakeApi(new Map()), getStaticApis: async () => { throw new Error("chain connect timed out"); } });
+  await assert.rejects(unloaded.signingContext(), /chain connect timed out/, "an unreachable chain is not a plain one");
 });
 
 test("registrationOnChain: on the chain, gone, renamed elsewhere, and unreachable", async () => {

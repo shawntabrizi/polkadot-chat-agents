@@ -25,6 +25,8 @@ import { withTimeout } from "../vendor/lib/async-utils.mjs";
 export { withTimeout };
 
 const MSG_PREFIX = "pop:people-lite:register using";
+// The dotNS gateway pallet's `RESERVE_MSG_PREFIX` (Asset Hub).
+const DOTNS_RESERVE_PREFIX = "pop:dotns-gateway:reserve";
 
 const enc = new TextEncoder();
 const hexToBytes = (hex) => {
@@ -44,7 +46,9 @@ const compactLen = (n) => {
   if (n < 1 << 14) { const v = (n << 2) | 1; return Uint8Array.of(v & 0xff, (v >> 8) & 0xff); }
   throw new Error("compact length too large");
 };
-const scaleString = (s) => { const e = enc.encode(s); return concatBytes(compactLen(e.length), e); };
+const scaleBytes = (b) => concatBytes(compactLen(b.length), b);
+const scaleString = (s) => scaleBytes(enc.encode(s));
+const u64le = (value) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(value), true); return b; };
 
 // The lite-person proof needs bandersnatch ring-VRF crypto that only exists in
 // Rust. We ship it as a WASI build of tools/bandersnatch-cli (vendored .wasm, no
@@ -448,44 +452,121 @@ export function deriveIdentityKeys(mnemonic) {
   };
 }
 
+// ── What a claim signs ────────────────────────────────────────────────────
+//
+// A claim carries two signatures by the bot's //wallet account, which the
+// People runtime checks again when the attester submits `PeopleLite.attest`
+// (pallets/people-lite in paritytech/individuality-community). Since the
+// Paseo Next 3006000 runtime it checks them over `SigningContext ++ message`,
+// where `SigningContext` is the `PeopleLite.SigningContext` constant; a
+// runtime without the constant (Products Devnet today) checks the plain
+// message. A signature made the other way fails `PeopleLite.attest` with
+// InvalidAttestationSignature, so the bot never becomes messageable; a
+// backend that does not check this at intake accepts the claim anyway. So
+// the context is read from the chain (people-directory `signingContext()`),
+// never assumed from a network name. The bandersnatch proof of ownership is
+// not an account signature; it covers the plain candidate message on every
+// runtime.
+
+/** `"pop:people-lite:register using" ++ account ++ ringVrfKey`: what the candidate signature and the proof of ownership cover. */
+export function candidateMessage(accountId, ringVrfKey) {
+  return concatBytes(enc.encode(MSG_PREFIX), accountId, ringVrfKey);
+}
+
+/**
+ * The consumer registration `PeopleLite.attest` checks (payload version 1):
+ * SCALE `(account, attester, identifierKey [u8; 65], base username, reserved
+ * name = None)`. The base has no digits: the backend picks them later and
+ * puts `base.NN` in the extrinsic.
+ */
+export function consumerRegistrationMessage({ accountId, attester, identifierKey, base }) {
+  return concatBytes(accountId, attester, identifierKey, scaleString(base), Uint8Array.of(0));
+}
+
+/**
+ * The dotNS gateway's reservation message (device-uniqueness-backend
+ * `dotns::reservation_message`): SCALE `(prefix, candidate, attester,
+ * base username, identifierKey, reserved base label = None, signedAt u64)`,
+ * accounts as raw 32 bytes, byte strings length-prefixed.
+ */
+export function dotnsReservationMessage({ accountId, attester, identifierKey, base, signedAt }) {
+  return concatBytes(scaleString(DOTNS_RESERVE_PREFIX), accountId, attester, scaleString(base), scaleBytes(identifierKey), Uint8Array.of(0), u64le(signedAt));
+}
+
+const signingContextBytes = (value) => {
+  if (value == null) return null;
+  const bytes = value instanceof Uint8Array ? value : hexToBytes(value);
+  if (bytes.length !== 32) throw new Error(`a signing context is 32 bytes (got ${bytes.length})`);
+  return bytes;
+};
+
+/**
+ * Claim a username for the bot. `signingContext` is the People runtime's
+ * `PeopleLite.SigningContext` (32 bytes, or null for a runtime that checks
+ * plain messages).
+ */
 export async function registerIdentity({
   mnemonic,
   username,
   digits = null,
   backendUrl,
+  signingContext = null,
   bandersnatchBin = null,
   ss58Prefix = 42,
   identityToken = null,
   fetchImpl = fetch,
+  now = Date.now,
 }) {
   const { base, digits: parsedDigits } = normalizeUsername(username);
   const preferredDigits = digits ?? parsedDigits;
+  const context = signingContextBytes(signingContext);
+  const inContext = (message) => (context ? concatBytes(context, message) : message);
 
   const { accountId, sign, identifierKey, liteEntropy } = deriveIdentityKeys(mnemonic);
 
   const attesterData = await jsonFetch(new URL("/api/v1/attester", backendUrl), { method: "GET" }, fetchImpl);
   const attester = attesterData?.attester;
   if (!attester) throw new Error("identity backend did not return an attester");
+  const attesterId = hexToBytes(attester);
 
   const memberOnly = await runLitePerson(bandersnatchBin, bytesToHex(liteEntropy),
-    bytesToHex(concatBytes(enc.encode(MSG_PREFIX), accountId, new Uint8Array(32))));
+    bytesToHex(candidateMessage(accountId, new Uint8Array(32))));
   const ringVrfKey = memberOnly.memberKey;
-  const liteMessage = concatBytes(enc.encode(MSG_PREFIX), accountId, hexToBytes(ringVrfKey));
+  const liteMessage = candidateMessage(accountId, hexToBytes(ringVrfKey));
   const litePerson = await runLitePerson(bandersnatchBin, bytesToHex(liteEntropy), bytesToHex(liteMessage));
 
-  const resourcesSig = concatBytes(accountId, hexToBytes(attester), identifierKey, scaleString(base), Uint8Array.of(0));
   const payload = {
     candidateAccountId: ss58Address(accountId, ss58Prefix),
     username: base,
-    candidateSignature: bytesToHex(sign(liteMessage)),
+    candidateSignature: bytesToHex(sign(inContext(liteMessage))),
     ringVrfKey,
     proofOfOwnership: litePerson.proofOfOwnership,
-    consumerRegistrationSignature: bytesToHex(sign(resourcesSig)),
+    consumerRegistrationSignature: bytesToHex(sign(inContext(consumerRegistrationMessage({ accountId, attester: attesterId, identifierKey, base })))),
     identifierKey: bytesToHex(identifierKey),
   };
   // The backend rejects a null preferredDigits; only send it when chosen,
   // otherwise let the backend auto-assign an available number.
   if (preferredDigits) payload.preferredDigits = preferredDigits;
+  // The app's username search lists a name only once it is reserved on
+  // Asset Hub's dotNS gateway, and the app hides a chat from a sender it
+  // cannot find, so the claim also asks the backend to reserve the base name
+  // there. The gateway checks the reservation over its own
+  // `DotnsGateway.SigningContext` (Asset Hub), which pca does not read: it
+  // signs with the People context, and asks for a reservation only where
+  // there is one (Paseo Next). That assumes the two constants are equal. On
+  // Paseo Next both are the personhood context derived from the network
+  // suffix ("paseo"), 0x50a0143e…, and a reservation signed this way was
+  // accepted there on 2026-12-12. The backend reads each chain's constant
+  // separately and its source allows them to differ; if they ever do, read
+  // the Asset Hub constant here. A reservation stays valid for the gateway's
+  // MaxValiditySeconds (259200 s) after `signedAt`.
+  if (context) {
+    const signedAt = Math.floor(now() / 1000);
+    payload.dotns = {
+      signature: bytesToHex(sign(concatBytes(context, dotnsReservationMessage({ accountId, attester: attesterId, identifierKey, base, signedAt })))),
+      signedAt,
+    };
+  }
 
   const submitted = await jsonFetch(new URL("/api/v1/usernames", backendUrl), {
     method: "POST",
@@ -524,14 +605,18 @@ export async function registerIdentity({
 // ("Preferred digits NN already taken for username …", 409) even for the
 // account that owns them, so the old number is tried once and a new one is
 // taken when it is refused — unless the operator pinned `digits`.
+// A claim is signed in the context the directory reports (registerIdentity).
+// A directory without `signingContext()` gets plain signatures, which only a
+// runtime without the constant accepts.
 export async function reregisterIdentity({ mnemonic, username, digits = null, newNumber = false, backendUrl, directory, bandersnatchBin = null, identityToken = null, fetchImpl = fetch }) {
   const { account } = deriveIdentityKeys(mnemonic);
   const onChain = await directory.identifierKeyFor(account);
   if (onChain != null) return { outcome: "on-chain", account, username };
   const { base, digits: current } = normalizeUsername(username);
+  const signingContext = typeof directory.signingContext === "function" ? await directory.signingContext() : null;
   const claim = async (wanted) => {
     try {
-      const result = await registerIdentity({ mnemonic, username: base, digits: wanted, backendUrl, bandersnatchBin, identityToken, fetchImpl });
+      const result = await registerIdentity({ mnemonic, username: base, digits: wanted, backendUrl, signingContext, bandersnatchBin, identityToken, fetchImpl });
       return { outcome: "claimed", account, username: result.username, renamed: result.username !== username, refusedDigits: null };
     } catch (error) {
       if (error?.status == null) throw error;

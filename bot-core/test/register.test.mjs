@@ -16,6 +16,7 @@ import {
   acquireIdentitySession,
   canonicalUsername,
   deriveIdentityKeys,
+  dotnsReservationMessage,
   obtainIdentitySession,
   proofOfComputeWork,
   redeemIdentityVoucher,
@@ -301,6 +302,104 @@ test("username registration sends the acquired bearer token on the protected wri
   );
   const consumerSignature = new Uint8Array(Buffer.from(body.consumerRegistrationSignature.slice(2), "hex"));
   assert.equal(verifySr25519(resourcesPayload, consumerSignature, wallet.publicKey), true);
+});
+
+// ── Signatures in the People runtime's signing context ──────────────────
+//
+// Golden vectors from a fixed mnemonic (the Substrate dev phrase): its
+// //wallet account and identifier key are fixed, so every signed message is
+// spelled out here byte for byte. sr25519 signatures are randomized, so the
+// signatures are checked by verification against those messages.
+const DEV_PHRASE = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+const DEV_ACCOUNT = "846ad7491005d841a9eaae6b4a6983144c72309c474087d82ee9b20f77a2136d";
+const DEV_IDENTIFIER_KEY = `0092eeed6b81dbad7601ceebea2ff74cf52527027a2e5484f2c113f84cb68a4d54${"00".repeat(32)}`;
+// `PeopleLite.SigningContext` on Paseo Next (next-people-paseo 3006000).
+const PASEO_SIGNING_CONTEXT = "50a0143eac8dc44969947d41ad201c0717c0456425b2631fefdcfbd7b2b23d62";
+const ATTESTER = "33".repeat(32);
+const MEMBER_KEY = "22".repeat(32);
+const hexBytes = (hex) => new Uint8Array(Buffer.from(hex.replace(/^0x/, ""), "hex"));
+// "pop:people-lite:register using" ++ account ++ ring VRF key
+const GOLDEN_CANDIDATE_MESSAGE = `706f703a70656f706c652d6c6974653a7265676973746572207573696e67${DEV_ACCOUNT}${MEMBER_KEY}`;
+// account ++ attester ++ identifier key ++ Vec("goldenbot") ++ None
+const GOLDEN_CONSUMER_MESSAGE = `${DEV_ACCOUNT}${ATTESTER}${DEV_IDENTIFIER_KEY}24676f6c64656e626f7400`;
+// Vec("pop:dotns-gateway:reserve") ++ account ++ attester ++ Vec("goldenbot") ++ Vec(identifier key) ++ None ++ u64 1765000000
+const GOLDEN_DOTNS_MESSAGE = `64706f703a646f746e732d676174657761793a72657365727665${DEV_ACCOUNT}${ATTESTER}24676f6c64656e626f740501${DEV_IDENTIFIER_KEY}0040c3336900000000`;
+
+// A proof helper that answers like the wasm one and records each message it
+// is asked to prove (argv: lite-person <entropy> <message>).
+function recordingProofHelper(dir) {
+  const helper = path.join(dir, "proof-helper.mjs");
+  const log = path.join(dir, "proved.log");
+  fs.writeFileSync(helper, `#!/usr/bin/env node\nimport fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(log)}, process.argv[4] + "\\n");\nprocess.stdout.write(JSON.stringify({ memberKey: "0x${MEMBER_KEY}", proofOfOwnership: "0xproof" }));\n`, { mode: 0o700 });
+  return { helper, proved: () => fs.readFileSync(log, "utf8").trim().split("\n") };
+}
+
+async function claimWith(signingContext) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-context-test-"));
+  const { helper, proved } = recordingProofHelper(temp);
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url: String(url), options });
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${ATTESTER}` }), { status: 200 });
+    return new Response(JSON.stringify({ base_username: "goldenbot", digits: "07", username: "goldenbot.07" }), { status: 202 });
+  };
+  try {
+    const result = await registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext, bandersnatchBin: helper, fetchImpl, now: () => 1_765_000_000_123 });
+    return { result, body: JSON.parse(requests.at(-1).options.body), proved: proved() };
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+const signed = (signatureHex, messageHex) => verifySr25519(hexBytes(messageHex), hexBytes(signatureHex), hexBytes(DEV_ACCOUNT));
+
+test("a claim signs both account messages after the People signing context when the chain has one, and reserves the name on dotNS", async () => {
+  const { result, body, proved } = await claimWith(hexBytes(PASEO_SIGNING_CONTEXT));
+  assert.equal(body.candidateAccountId, "5F4Kv6oiVYwnpVT1fQh89NZWwCwtQwgz379ScQvy21Ycjyoc", "the dev phrase's //wallet account");
+  assert.equal(body.identifierKey, `0x${DEV_IDENTIFIER_KEY}`);
+  assert.equal(body.username, "goldenbot", "the base is claimed; the backend picks the digits");
+  assert.equal(signed(body.candidateSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CANDIDATE_MESSAGE), true);
+  assert.equal(signed(body.candidateSignature, GOLDEN_CANDIDATE_MESSAGE), false, "not over the plain message");
+  assert.equal(signed(body.consumerRegistrationSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CONSUMER_MESSAGE), true);
+  assert.equal(signed(body.consumerRegistrationSignature, GOLDEN_CONSUMER_MESSAGE), false, "not over the plain message");
+  // The ring-VRF proof is not an account signature: it covers the plain message.
+  assert.deepEqual(proved, [`0x706f703a70656f706c652d6c6974653a7265676973746572207573696e67${DEV_ACCOUNT}${"00".repeat(32)}`, `0x${GOLDEN_CANDIDATE_MESSAGE}`]);
+  assert.equal(body.proofOfOwnership, "0xproof");
+  // The dotNS reservation: signed now (unix seconds, a JSON integer), in the same context.
+  assert.deepEqual(Object.keys(body.dotns).sort(), ["signature", "signedAt"]);
+  assert.equal(body.dotns.signedAt, 1_765_000_000);
+  assert.equal(signed(body.dotns.signature, PASEO_SIGNING_CONTEXT + GOLDEN_DOTNS_MESSAGE), true);
+  assert.equal(signed(body.dotns.signature, GOLDEN_DOTNS_MESSAGE), false);
+  assert.equal(result.username, "goldenbot.07");
+  // The context is a 32-byte value; anything else is refused before any request.
+  await assert.rejects(registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext: new Uint8Array(31), fetchImpl: async () => { throw new Error("no request expected"); } }), /signing context is 32 bytes \(got 31\)/);
+});
+
+test("a claim signs the plain messages and asks for no dotNS reservation when the chain has no signing context", async () => {
+  const { result, body, proved } = await claimWith(null);
+  assert.equal(signed(body.candidateSignature, GOLDEN_CANDIDATE_MESSAGE), true);
+  assert.equal(signed(body.candidateSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CANDIDATE_MESSAGE), false);
+  assert.equal(signed(body.consumerRegistrationSignature, GOLDEN_CONSUMER_MESSAGE), true);
+  assert.equal(signed(body.consumerRegistrationSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CONSUMER_MESSAGE), false);
+  assert.equal(proved.at(-1), `0x${GOLDEN_CANDIDATE_MESSAGE}`);
+  assert.equal("dotns" in body, false);
+  assert.equal(result.username, "goldenbot.07");
+});
+
+test("the dotNS reservation message matches the backend's golden vector", () => {
+  // device-uniqueness-backend-community crates/device-attestation/src/dotns.rs
+  // `reservation_message_matches_the_golden_vectors` (reserved name None).
+  const candidate = hexBytes("f68c00ac42085e1cc2624a084793d65f83be81149170f6a1460f2cdd3916fc4e");
+  const message = dotnsReservationMessage({
+    accountId: candidate,
+    attester: Uint8Array.from({ length: 32 }, (_, i) => i + 1),
+    identifierKey: Uint8Array.from({ length: 65 }, (_, i) => (i * 3) % 251),
+    base: "goldenname",
+    signedAt: 1_750_000_000,
+  });
+  assert.equal(Buffer.from(message).toString("hex"), "64706f703a646f746e732d676174657761793a72657365727665f68c00ac42085e1cc2624a084793d65f83be81149170f6a1460f2cdd3916fc4e0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2028676f6c64656e6e616d650501000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc00080e14e6800000000");
+  // The backend's golden signature (plain form) verifies over it.
+  assert.equal(verifySr25519(message, hexBytes("f6ea04a6f4dcd733f0a092a9a56a95702a351542fc9ea98e8d0025a7e1babf1923c3cbe21d56065daf3321c4955fb01b4e507f4142375168ddf2d6792332e780"), candidate), true);
 });
 
 // A proof helper that answers like the wasm one, so the claim can be built
