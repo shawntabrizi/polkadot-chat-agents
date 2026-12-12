@@ -200,6 +200,19 @@ The network profile is saved when a bot is created. Changing the default does
 not migrate existing bot identities, so create a new local bot name rather than
 editing an existing bot's `config.json`.
 
+Paseo registration goes through `https://identity.parity-prod.parity.io`, the
+identity service the Polkadot app uses on Paseo Next, with the same automatic
+wallet-key authentication. Two things differ from Devnet:
+
+- Paseo's People runtime checks the two account signatures in a claim over its
+  signing context (the `PeopleLite.SigningContext` constant) followed by the
+  message. `pca` reads the constant from the chain before it signs. Devnet's
+  runtime has no such constant, so its claims are signed over the plain
+  message.
+- A Paseo claim also asks the service to reserve the name on Asset Hub's dotNS
+  gateway. The app's username search lists only reserved names, and the app
+  doesn't show chats from senders it can't find.
+
 For the exact environment variables and endpoints, see
 [Configuration](/reference/configuration). For live-network contributor checks,
 see [Testing without a phone](/guide/testing#products-devnet-registration).
