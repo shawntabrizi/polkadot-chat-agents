@@ -1215,10 +1215,18 @@ test("info, status and register --again read the chain on a devnet bot the netwo
   }
 });
 
+// The first claim is queued (the backend's registration queue): the CLI
+// follows it through GET /api/v1/registration/queue with the claim's bearer
+// until it leaves (404), then the chain confirms. A PAYMENT_REQUIRED answer
+// is final and said to be.
 test("Paseo create and re-registration authenticate without an operator token", async () => {
   const botsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pca-cli-"));
   const consumers = new Map();
   const claims = [];
+  const queueReads = [];
+  let queued = null; // [account, consumer] waiting in the backend's queue
+  let holdInQueue = false;
+  let decline = false;
   const server = http.createServer((req, res) => {
     const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
     const consumer = /^\/api\/consumers\/(0x[0-9a-f]{64})$/.exec(req.url);
@@ -1226,8 +1234,16 @@ test("Paseo create and re-registration authenticate without an operator token", 
     if (req.url === "/api/v1/auth/challenges") return reply(201, { challenge: Buffer.alloc(48, 5).toString("base64") });
     if (req.url === "/api/v1/auth/token") return reply(200, { token: "paseo.access.token", refreshToken: "paseo.refresh.token" });
     if (req.url === "/api/v1/attester") return reply(200, { attester: `0x${"33".repeat(32)}` });
+    if (req.method === "GET" && req.url === "/api/v1/registration/queue") {
+      queueReads.push(req.headers.authorization ?? null);
+      if (holdInQueue) return reply(200, { queuePosition: 2, group: 1, estimatedIterationsRemaining: 1 });
+      // The claim leaves the queue and the attester puts it on the chain.
+      if (queued) { consumers.set(...queued); queued = null; }
+      return reply(404, { error: "No queue entry found" });
+    }
     if (req.method === "POST" && req.url === "/api/v1/usernames") {
       if (req.headers.authorization !== "Bearer paseo.access.token") return reply(401, { error: "Missing bearer token" });
+      if (decline) return reply(200, { registrationOutcome: "PAYMENT_REQUIRED" });
       let raw = "";
       req.on("data", (d) => { raw += d; });
       req.on("end", () => {
@@ -1235,7 +1251,12 @@ test("Paseo create and re-registration authenticate without an operator token", 
         const account = `0x${Buffer.from(ss58Decode(body.candidateAccountId)[0]).toString("hex")}`;
         const username = `${body.username}.${body.preferredDigits ?? "07"}`;
         claims.push(body);
-        consumers.set(account, { username, identifierKey: body.identifierKey, credibility: "Lite" });
+        const entry = [account, { username, identifierKey: body.identifierKey, credibility: "Lite" }];
+        if (claims.length === 1 || holdInQueue) {
+          queued = entry;
+          return reply(202, { base_username: body.username, digits: "07", username, registrationOutcome: "QUEUED", queue: { queuePosition: 3, group: 1, estimatedIterationsRemaining: 2 } });
+        }
+        consumers.set(...entry);
         reply(202, { username });
       });
       return;
@@ -1272,6 +1293,10 @@ test("Paseo create and re-registration authenticate without an operator token", 
     const bot = readBot(botsDir, "paseobot");
     assert.equal(bot.registered, true, result.stdout + result.stderr);
     assert.equal(bot.username, "paseobot.07");
+    assert.match(result.stdout, /put this registration in a queue \(position 3\)/);
+    assert.match(result.stdout, /Out of the registration queue/);
+    assert.match(result.stdout, /Confirmed — your bot is live/);
+    assert.deepEqual(queueReads, ["Bearer paseo.access.token"], "the queue is read with the claim's bearer until the claim leaves it");
     // The test directory has no signing context: plain signatures, no dotNS reservation.
     assert.equal("dotns" in claims[0], false);
 
@@ -1285,6 +1310,26 @@ test("Paseo create and re-registration authenticate without an operator token", 
     const secret = JSON.parse(fs.readFileSync(path.join(botsDir, "paseobot", "secret.json"), "utf8"));
     assert.equal(secret.identityRegistrationSession, undefined, "successful claims discard temporary credentials");
     assert.ok(!`${result.stdout}${result.stderr}`.includes("paseo.access.token"));
+    assert.deepEqual(queueReads.length, 1, "a claim that was not queued is not followed through the queue");
+
+    // Still queued when the wait ends: pending, with where it stood.
+    holdInQueue = true;
+    result = await runCliAsync(botsDir, ["create", "queuedbot", "--network", "paseo", "--brain", "echo", "--public", "--wait", "1"], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Registration queue position: 2/);
+    assert.match(result.stdout, /Not confirmed yet: the registration was in the queue at position 2 when pca last checked/);
+    assert.match(result.stdout, /pca register queuedbot/);
+    assert.deepEqual([readBot(botsDir, "queuedbot").username, readBot(botsDir, "queuedbot").registered], ["queuedbot.07", false]);
+    holdInQueue = false;
+
+    // The backend declines: nothing was claimed, and retrying won't help.
+    decline = true;
+    result = await runCliAsync(botsDir, ["create", "declinedbot", "--network", "paseo", "--brain", "echo", "--public", "--wait", "1"], env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /declined this registration \(PAYMENT_REQUIRED\)/);
+    assert.match(result.stdout, /Retrying won't change this answer/);
+    assert.doesNotMatch(result.stdout, /Retry when ready|Finish registration/);
+    assert.deepEqual([readBot(botsDir, "declinedbot").username, readBot(botsDir, "declinedbot").registered], [null, false]);
   } finally {
     server.close();
     fs.rmSync(botsDir, { recursive: true, force: true });

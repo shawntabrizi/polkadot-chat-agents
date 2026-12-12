@@ -21,9 +21,11 @@ import {
   proofOfComputeWork,
   redeemIdentityVoucher,
   registerIdentity,
+  registrationQueueStanding,
   reregisterIdentity,
   searchUsernames,
   solveProofOfCompute,
+  waitForAttestation,
 } from "../lib/register.mjs";
 
 const concatBytes = (...parts) => {
@@ -341,7 +343,7 @@ async function claimWith(signingContext) {
   const fetchImpl = async (url, options) => {
     requests.push({ url: String(url), options });
     if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${ATTESTER}` }), { status: 200 });
-    return new Response(JSON.stringify({ base_username: "goldenbot", digits: "07", username: "goldenbot.07" }), { status: 202 });
+    return new Response(JSON.stringify({ base_username: "goldenbot", digits: "07", username: "goldenbot.07", registrationOutcome: "QUEUED", queue: { queuePosition: 4, group: 1, estimatedIterationsRemaining: 2 } }), { status: 202 });
   };
   try {
     const result = await registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext, bandersnatchBin: helper, fetchImpl, now: () => 1_765_000_000_123 });
@@ -370,7 +372,7 @@ test("a claim signs both account messages after the People signing context when 
   assert.equal(body.dotns.signedAt, 1_765_000_000);
   assert.equal(signed(body.dotns.signature, PASEO_SIGNING_CONTEXT + GOLDEN_DOTNS_MESSAGE), true);
   assert.equal(signed(body.dotns.signature, GOLDEN_DOTNS_MESSAGE), false);
-  assert.equal(result.username, "goldenbot.07");
+  assert.deepEqual([result.username, result.outcome, result.queue], ["goldenbot.07", "QUEUED", { position: 4, group: 1, estimatedIterationsRemaining: 2 }]);
   // The context is a 32-byte value; anything else is refused before any request.
   await assert.rejects(registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext: new Uint8Array(31), fetchImpl: async () => { throw new Error("no request expected"); } }), /signing context is 32 bytes \(got 31\)/);
 });
@@ -400,6 +402,85 @@ test("the dotNS reservation message matches the backend's golden vector", () => 
   assert.equal(Buffer.from(message).toString("hex"), "64706f703a646f746e732d676174657761793a72657365727665f68c00ac42085e1cc2624a084793d65f83be81149170f6a1460f2cdd3916fc4e0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2028676f6c64656e6e616d650501000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc00080e14e6800000000");
   // The backend's golden signature (plain form) verifies over it.
   assert.equal(verifySr25519(message, hexBytes("f6ea04a6f4dcd733f0a092a9a56a95702a351542fc9ea98e8d0025a7e1babf1923c3cbe21d56065daf3321c4955fb01b4e507f4142375168ddf2d6792332e780"), candidate), true);
+});
+
+test("PAYMENT_REQUIRED is a final refusal: registerIdentity rejects and reregisterIdentity reports it without a second claim", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-declined-test-"));
+  const helper = fakeProofHelper(temp);
+  let claims = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${ATTESTER}` }), { status: 200 });
+    claims += 1;
+    return new Response(JSON.stringify({ registrationOutcome: "PAYMENT_REQUIRED" }), { status: 200 });
+  };
+  try {
+    await assert.rejects(registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", bandersnatchBin: helper, fetchImpl }), (error) => {
+      assert.match(error.message, /declined this registration \(PAYMENT_REQUIRED\)/);
+      assert.equal(error.registrationOutcome, "PAYMENT_REQUIRED");
+      return true;
+    });
+    const contexts = [];
+    const directory = { identifierKeyFor: async () => null, signingContext: async () => { contexts.push(PASEO_SIGNING_CONTEXT); return hexBytes(PASEO_SIGNING_CONTEXT); } };
+    claims = 0;
+    const refused = await reregisterIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot.78", backendUrl: "https://identity.example.test", directory, bandersnatchBin: helper, fetchImpl });
+    assert.deepEqual([refused.outcome, refused.status, refused.registrationOutcome, claims, contexts.length], ["refused", 200, "PAYMENT_REQUIRED", 1, 1], "one claim, signed in the directory's context");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+// A virtual clock: `sleep` advances it, so a wait of minutes runs at once.
+function virtualClock() {
+  let t = 1_000_000;
+  const sleeps = [];
+  return { now: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; }, sleeps };
+}
+
+test("waitForAttestation follows a queued claim: 10 s backing off to 60 s, a Retry-After honored, the chain's pace once it leaves", async () => {
+  const clock = virtualClock();
+  const answers = [
+    () => new Response(JSON.stringify({ queuePosition: 5, group: 1, estimatedIterationsRemaining: 4 }), { status: 200 }),
+    () => new Response(JSON.stringify({ queuePosition: 2, group: 1, estimatedIterationsRemaining: 1 }), { status: 200 }),
+    () => new Response(JSON.stringify({ error: "Rate limit exceeded." }), { status: 429, headers: { "retry-after": "90" } }),
+    () => new Response(JSON.stringify({ queuePosition: 1, group: 1, estimatedIterationsRemaining: 0 }), { status: 200 }),
+    () => { onChain = true; return new Response(JSON.stringify({ error: "No queue entry found" }), { status: 404 }); },
+  ];
+  let onChain = false;
+  let chainReads = 0;
+  const directory = { identifierKeyFor: async () => { chainReads += 1; return onChain ? `0x${DEV_IDENTIFIER_KEY}` : null; } };
+  const requests = [];
+  const fetchImpl = async (url, options) => { requests.push([String(url), new Headers(options.headers).get("authorization")]); return answers.shift()(); };
+  const standings = [];
+  const attested = await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, {
+    timeoutMs: 600_000, pollMs: 5_000, now: clock.now, sleep: clock.sleep,
+    queue: { backendUrl: "https://identity.example.test", identityToken: "claim.bearer", fetchImpl },
+    onQueue: (standing) => standings.push(standing.queued ? standing.position : "left"),
+  });
+  assert.equal(attested, true);
+  assert.deepEqual(clock.sleeps, [10_000, 20_000, 90_000, 60_000, 5_000]);
+  assert.deepEqual(standings, [5, 2, 1, "left"], "a refused read reports nothing");
+  assert.equal(chainReads, 6);
+  assert.deepEqual(requests[0], ["https://identity.example.test/api/v1/registration/queue", "Bearer claim.bearer"]);
+});
+
+test("waitForAttestation stops at its deadline while queued, and stops reading the queue once the bearer is refused", async () => {
+  const clock = virtualClock();
+  const standing = async () => new Response(JSON.stringify({ queuePosition: 9, group: 1, estimatedIterationsRemaining: 7 }), { status: 200 });
+  const directory = { identifierKeyFor: async () => null };
+  let last = null;
+  const attested = await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 45_000, now: clock.now, sleep: clock.sleep, queue: { backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: standing }, onQueue: (s) => { last = s; } });
+  assert.equal(attested, false);
+  assert.deepEqual(clock.sleeps, [10_000, 20_000, 15_000], "the last wait ends at the deadline");
+  assert.deepEqual(last, { queued: true, position: 9, group: 1, estimatedIterationsRemaining: 7 });
+
+  const expired = virtualClock();
+  let queueReads = 0;
+  const unauthorized = async () => { queueReads += 1; return new Response(JSON.stringify({ error: "token expired" }), { status: 401 }); };
+  await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now: expired.now, sleep: expired.sleep, queue: { backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: unauthorized } });
+  assert.equal(queueReads, 1);
+  assert.deepEqual(expired.sleeps, [5_000, 5_000, 5_000, 5_000], "the chain's pace after the refusal");
+
+  await assert.rejects(registrationQueueStanding({ backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: async () => new Response("{}", { status: 200 }) }), /returned no position/);
 });
 
 // A proof helper that answers like the wasm one, so the claim can be built
@@ -448,12 +529,12 @@ test("reregisterIdentity: on-chain, claimed with the old digits, renamed by the 
 
     // The chain forgot it; the backend accepts the same number again.
     const same = await reregisterIdentity({ mnemonic, username: "macbot.78", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.78" }), { status: 202 })) });
-    assert.deepEqual(same, { outcome: "claimed", account, username: "macbot.78", renamed: false, refusedDigits: null });
+    assert.deepEqual(same, { outcome: "claimed", account, username: "macbot.78", renamed: false, refusedDigits: null, registration: null, queue: null });
     assert.deepEqual([claims[0].username, claims[0].preferredDigits], ["macbot", "78"], "the old digits are asked for");
 
     // The backend will not reuse the number and assigns another.
     const renamed = await reregisterIdentity({ mnemonic, username: "macbot.78", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.91" }), { status: 202 })) });
-    assert.deepEqual(renamed, { outcome: "claimed", account, username: "macbot.91", renamed: true, refusedDigits: null });
+    assert.deepEqual(renamed, { outcome: "claimed", account, username: "macbot.91", renamed: true, refusedDigits: null, registration: null, queue: null });
     // A number chosen by the operator overrides the old one.
     await reregisterIdentity({ mnemonic, username: "macbot.78", digits: "12", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.12" }), { status: 202 })) });
     assert.equal(claims.at(-1).preferredDigits, "12");

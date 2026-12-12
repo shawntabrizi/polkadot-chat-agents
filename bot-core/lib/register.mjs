@@ -500,10 +500,16 @@ const signingContextBytes = (value) => {
   return bytes;
 };
 
+/** The backend's answer for a claim it will not take: no claim is stored and retrying gets the same answer. */
+const PAYMENT_REQUIRED = "PAYMENT_REQUIRED";
+
 /**
  * Claim a username for the bot. `signingContext` is the People runtime's
  * `PeopleLite.SigningContext` (32 bytes, or null for a runtime that checks
- * plain messages).
+ * plain messages). Resolves with the claimed username and the backend's
+ * `outcome`: "QUEUED" (the claim waits in the backend's registration queue;
+ * `queue` is its standing), "INSTANT", or null (straight to the attester).
+ * A PAYMENT_REQUIRED answer rejects with `registrationOutcome` set.
  */
 export async function registerIdentity({
   mnemonic,
@@ -577,11 +583,23 @@ export async function registerIdentity({
     body: JSON.stringify(payload),
   }, fetchImpl);
 
+  // A 200 (not 202): the backend found the account ineligible for a free
+  // username. It stored nothing, and the paid lane the name refers to is
+  // retired, so there is nothing to wait for and nothing to retry.
+  if (submitted?.registrationOutcome === PAYMENT_REQUIRED) {
+    const error = new Error("the identity backend declined this registration (PAYMENT_REQUIRED): it found the account ineligible for a free username and stored no claim");
+    error.status = 200;
+    error.registrationOutcome = PAYMENT_REQUIRED;
+    throw error;
+  }
+
   return {
     account: bytesToHex(accountId),
     address: ss58Address(accountId, ss58Prefix),
     identifierKey: bytesToHex(identifierKey),
     username: submitted?.username ?? (preferredDigits ? `${base}.${preferredDigits}` : base),
+    outcome: typeof submitted?.registrationOutcome === "string" ? submitted.registrationOutcome : null,
+    queue: queueStanding(submitted?.queue),
     submitted,
   };
 }
@@ -594,12 +612,16 @@ export async function registerIdentity({
 // record says "registered". This reads the chain first, then claims again
 // and reports what the backend did instead of guessing:
 //   { outcome: "on-chain", username }          the chain holds the account: nothing to do
-//   { outcome: "claimed", username, renamed, refusedDigits }
+//   { outcome: "claimed", username, renamed, refusedDigits, registration, queue }
 //                                              the backend accepted the claim — with the old
 //                                              digits, or with new ones when it refused the old
 //                                              (`refusedDigits` carries that refusal), with
-//                                              `digits`, or with its own pick (`newNumber`)
-//   { outcome: "refused", status, detail }     the backend answered every claim with an error
+//                                              `digits`, or with its own pick (`newNumber`);
+//                                              `registration` and `queue` are registerIdentity's
+//                                              `outcome` and `queue`
+//   { outcome: "refused", status, detail, registrationOutcome }
+//                                              the backend answered every claim with an error, or
+//                                              declined it (`registrationOutcome` PAYMENT_REQUIRED)
 // A transport failure (no answer at all) throws, like registerIdentity.
 // Observed on Paseo Next (2026-09-05): the backend refuses the old digits
 // ("Preferred digits NN already taken for username …", 409) even for the
@@ -617,10 +639,10 @@ export async function reregisterIdentity({ mnemonic, username, digits = null, ne
   const claim = async (wanted) => {
     try {
       const result = await registerIdentity({ mnemonic, username: base, digits: wanted, backendUrl, signingContext, bandersnatchBin, identityToken, fetchImpl });
-      return { outcome: "claimed", account, username: result.username, renamed: result.username !== username, refusedDigits: null };
+      return { outcome: "claimed", account, username: result.username, renamed: result.username !== username, refusedDigits: null, registration: result.outcome, queue: result.queue };
     } catch (error) {
       if (error?.status == null) throw error;
-      return { outcome: "refused", account, username, status: error.status, detail: error.message };
+      return { outcome: "refused", account, username, status: error.status, detail: error.message, registrationOutcome: error.registrationOutcome ?? null };
     }
   };
   const first = await claim(newNumber ? null : digits ?? current);
@@ -632,16 +654,102 @@ export async function reregisterIdentity({ mnemonic, username, digits = null, ne
   return first;
 }
 
+// ── The registration queue ───────────────────────────────────────────────
+//
+// A backend with its registration queue on answers a claim with
+// `registrationOutcome: "QUEUED"`: the claim waits its turn before the
+// attester submits it, so the chain cannot hold it yet. Its standing is
+// `GET /api/v1/registration/queue` with the claim's bearer (the JWT subject
+// is the bot account). Any 404 there means "not, or no longer, queued": the
+// claim is on its way to the chain, or the deployment runs without a queue.
+
+const QUEUE_POLL_MS = 10_000;
+const QUEUE_POLL_MAX_MS = 60_000;
+const QUEUE_READ_TIMEOUT_MS = 15_000;
+
+const queueStanding = (value) => (value != null && Number.isInteger(value.queuePosition)
+  ? { position: value.queuePosition, group: value.group ?? null, estimatedIterationsRemaining: value.estimatedIterationsRemaining ?? null }
+  : null);
+
+// A Retry-After header in milliseconds (delta-seconds or an HTTP date), or null without one.
+const retryAfterHeaderMs = (res) => {
+  const raw = res.headers?.get?.("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(ms) ? Math.max(ms, 0) : null;
+};
+
+/**
+ * One read of the claim's queue standing:
+ *   { queued: true, position, group, estimatedIterationsRemaining }
+ *   { queued: false }    a 404: left the queue (or never in one)
+ * Any other answer throws with its `status`, and `retryAfterMs` when the
+ * backend sent a Retry-After (a 429).
+ */
+export async function registrationQueueStanding({ backendUrl, identityToken, fetchImpl = fetch }) {
+  const res = await fetchImpl(new URL("/api/v1/registration/queue", backendUrl), {
+    method: "GET",
+    headers: identityToken ? { authorization: `Bearer ${identityToken}` } : {},
+  });
+  if (res.status === 404) return { queued: false };
+  if (!res.ok) {
+    const error = new Error(`registration queue read failed (${res.status}): ${await errorText(res)}`);
+    error.status = res.status;
+    error.retryAfterMs = retryAfterHeaderMs(res);
+    throw error;
+  }
+  const standing = queueStanding(await res.json().catch(() => null));
+  if (!standing) throw new Error("registration queue read returned no position");
+  return { queued: true, ...standing };
+}
+
 // Poll the directory (lib/people-directory.mjs) until the bot's identifier key
-// is published (attested on chain, or registered in the sandbox).
-export async function waitForAttestation(directory, accountHex, { timeoutMs = 180_000, pollMs = 5_000, onTick } = {}) {
-  const deadline = Date.now() + timeoutMs;
+// is published (attested on chain, or registered in the sandbox). Resolves
+// true once it is, false at the deadline.
+//
+// With `queue` ({ backendUrl, identityToken, fetchImpl }, for a claim the
+// backend answered QUEUED) the queue is read after each chain read until the
+// claim leaves it: every 10 s at first, backing off to 60 s while it waits,
+// never sooner than a Retry-After. `onQueue` sees each standing. A read the
+// backend refuses as unauthorized (the bearer expired) ends the queue reads;
+// the claim keeps moving, and the chain still answers. Once the claim is out
+// of the queue the chain is read every `pollMs`.
+export async function waitForAttestation(directory, accountHex, {
+  timeoutMs = 180_000,
+  pollMs = 5_000,
+  onTick,
+  queue = null,
+  onQueue,
+  now = Date.now,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+} = {}) {
+  const deadline = now() + timeoutMs;
+  let queued = queue != null;
+  let queueDelay = QUEUE_POLL_MS;
+  const backOff = (retryAfterMs) => {
+    const delay = Math.max(queueDelay, retryAfterMs ?? 0);
+    queueDelay = Math.min(queueDelay * 2, QUEUE_POLL_MAX_MS);
+    return delay;
+  };
   for (;;) {
     let identifierKey = null;
     try { identifierKey = await withTimeout(directory.identifierKeyFor(accountHex), pollMs, "attestation check"); } catch { /* transient or timed out */ }
     if (identifierKey != null) return true;
-    if (Date.now() >= deadline) return false;
+    if (now() >= deadline) return false;
+    let delay = pollMs;
+    if (queued) {
+      try {
+        const standing = await withTimeout(registrationQueueStanding(queue), QUEUE_READ_TIMEOUT_MS, "registration queue read");
+        onQueue?.(standing);
+        if (standing.queued) delay = backOff(null);
+        else queued = false;
+      } catch (error) {
+        if (isAuthRejection(error)) queued = false;
+        else delay = backOff(error?.retryAfterMs);
+      }
+    }
     onTick?.();
-    await new Promise((r) => setTimeout(r, pollMs));
+    await sleep(Math.min(delay, Math.max(deadline - now(), 0)));
   }
 }

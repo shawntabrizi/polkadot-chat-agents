@@ -185,6 +185,10 @@ wallet-key authentication. Two things differ from Devnet:
   gateway. The app's username search lists only reserved names, and the app
   doesn't show chats from senders it can't find.
 
+On either network the identity service may put a claim in a queue. `pca`
+follows the queue within `--wait` and says so if the claim is still queued
+when it stops waiting; `pca register <name>` waits again later.
+
 For the exact environment variables and endpoints, see
 [Configuration](/reference/configuration). For live-network contributor checks,
 see [Testing without a phone](/guide/testing#products-devnet-registration).
