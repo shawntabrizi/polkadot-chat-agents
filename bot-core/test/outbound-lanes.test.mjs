@@ -192,3 +192,46 @@ test("an expired session releases an unacknowledged lane", async () => {
   assert.equal(h.lanes.hasPending("peer"), false);
   assert.equal(h.lanes.depth("peer"), 0);
 });
+
+test("an ACK that lands while an extension is being submitted does not crash the pump", async () => {
+  // Hold the second submit open so the ACK for the first statement can arrive mid-extension.
+  let release;
+  const gate = new Promise((r) => (release = r));
+  let submitCount = 0;
+  const submits = [];
+  const lanes = createOutboundLanes({
+    encodeBatch: (peerHex, requestId, opaques, { forceIdentity }) => Buffer.from(JSON.stringify({ requestId, opaques, forceIdentity })),
+    submitPayload: async (peerHex, payload) => {
+      submitCount += 1;
+      if (submitCount === 2) await gate;
+      submits.push(JSON.parse(payload.toString()));
+    },
+    makeRequestId: (() => { let n = 0; return () => `RID-${++n}`; })(),
+    maxPayloadBytes: 10_000,
+    maxExtensions: 8,
+    maxQueued: 200,
+    ackGraceMs: 3_600_000,
+  });
+  const settle = () => new Promise((r) => setTimeout(r, 5));
+  const errors = [];
+  const onRejection = (e) => errors.push(e);
+  process.on("unhandledRejection", onRejection);
+  try {
+    const a = lanes.enqueue("peer", "m1", { messageId: "M1" });
+    await settle();
+    await a.submitted;
+    const b = lanes.enqueue("peer", "m2", { messageId: "M2" });
+    await settle(); // the extension (m1 + m2) is now waiting in submitPayload
+    lanes.onAck("peer", "RID-1"); // the first statement is ACKed meanwhile
+    release();
+    await settle();
+    await b.submitted;
+    assert.deepEqual(errors, []);
+    assert.deepEqual(submits[submits.length - 1].opaques, ["m1", "m2"]);
+    // The lane keeps working: the new statement can be ACKed and delivers m2.
+    lanes.onAck("peer", submits[submits.length - 1].requestId);
+    assert.equal(await b.delivered, true);
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+});

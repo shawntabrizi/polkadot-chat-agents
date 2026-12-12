@@ -176,7 +176,7 @@ export const createOutboundLanes = ({
         lane.current = {
           requestId: batch.requestId,
           entries: batch.entries,
-          extensions: extending ? lane.current.extensions + 1 : 0,
+          extensions: extending && lane.current ? lane.current.extensions + 1 : 0,
           forceIdentity: batch.flag,
           // An extension refreshes the window: the statement in the slot is new.
           submittedAt: now(),
