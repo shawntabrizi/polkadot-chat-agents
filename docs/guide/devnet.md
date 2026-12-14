@@ -188,6 +188,18 @@ code hash — `PCA_METADATA_CACHE_DIR` moves it — so later runs read the chain
 in about a second. The cache holds public data only and can be deleted at any
 time.
 
+## Usernames on Paseo and Polkadot
+
+The app finds people only through DotNS on Asset Hub
+(`DotnsGateway.AccountNames`, account to name). On the `paseo` and
+`polkadot` profiles, `pca` and the bot turn a lite username (`name.42`) into
+an account with `DotnsGateway.LiteLabelOwner`, the same names the app shows.
+A name DotNS does not list falls back to `Resources.UsernameOwnerOf` on the
+People chain: such an account exists, but the app cannot find it. A full
+(personhood) name has no lookup from name to account on DotNS; `pca` asks the
+People chain and, failing that, asks for the address. Products Devnet and the
+sandbox use the People chain only.
+
 ## Use Paseo
 
 Select it explicitly for every new Paseo bot:

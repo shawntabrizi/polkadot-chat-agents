@@ -87,6 +87,56 @@ export function createDotnsNameReader(assetHubApi, { timeoutMs = DEFAULT_TIMEOUT
   };
 }
 
+/**
+ * DotNS name -> account: `DotnsGateway.LiteLabelOwner`, keyed by the full lite
+ * label ("name.42"). Measured 2026-12-14: on mainnet it agrees with
+ * `Resources.UsernameOwnerOf` for 60 of 60 names; on Paseo Next it holds the
+ * 53 of 60 names the app can find (the other 7 are not listed). Full
+ * (personhood) labels have no such map. Resolves to 0x-hex or null.
+ */
+export function createDotnsLabelReader(assetHubApi, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  if (assetHubApi?.query?.DotnsGateway?.LiteLabelOwner == null) throw new Error("createDotnsLabelReader needs an Asset Hub api with DotnsGateway");
+  return async (label) => {
+    const owner = await withTimeout(assetHubApi.query.DotnsGateway.LiteLabelOwner.getValue(Binary.fromText(String(label))), timeoutMs, "DotNS owner lookup");
+    if (typeof owner !== "string" || owner === "") return null;
+    return normHex(bytesToHex(ss58Decode(owner)[0]));
+  };
+}
+
+/**
+ * Give a chain directory the DotNS reads (the names the app shows and
+ * searches): `dotnsName(account)` and `dotnsOwner(label)`, and make
+ * `usernameOwner(name)` ask DotNS first. `getAssetHubApi` opens Asset Hub on
+ * the first DotNS read only. A lite name DotNS does not list falls back to
+ * `Resources.UsernameOwnerOf` (a pre-DotNS account; the app cannot find it),
+ * and so does a full name, which DotNS cannot look up by label.
+ */
+export function withDotns(directory, getAssetHubApi, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  let readers = null;
+  const open = async () => {
+    if (!readers) {
+      const api = await getAssetHubApi();
+      readers = { name: createDotnsNameReader(api, { timeoutMs }), owner: createDotnsLabelReader(api, { timeoutMs }) };
+    }
+    return readers;
+  };
+  const chainOwner = directory.usernameOwner.bind(directory);
+  directory.dotnsName = async (accountHex) => (await open()).name(accountHex);
+  directory.dotnsOwner = async (label) => (await open()).owner(label);
+  directory.usernameOwner = async (name) => {
+    if (/\.\d+$/.test(String(name))) {
+      // Asset Hub down: the People chain still answers for the same names.
+      const owner = await directory.dotnsOwner(name).catch(() => null);
+      if (owner != null) return owner;
+    }
+    // After the People upgrade that drops usernames (#129) this storage may
+    // be gone: that is "not found", not an outage.
+    try { return await chainOwner(name); }
+    catch (error) { if (/UsernameOwnerOf|not found|Runtime entry/i.test(String(error?.message ?? error))) return null; throw error; }
+  };
+  return directory;
+}
+
 /** A `Consumers` value in the shape the read contract promises. */
 export function decodeConsumer(accountHex, value) {
   if (value == null || value.identifier_key == null) return null;
