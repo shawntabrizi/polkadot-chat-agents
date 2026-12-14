@@ -2713,10 +2713,7 @@ export type I6qcki2jk2q6kk = AnonymousEnum<{
     "system": Anonymize<I9gqitj4t615g3>;
     "PolkadotXcm": Anonymize<Icvilmd7qu30i4>;
     "CumulusXcm": Anonymize<I3in0d0lb61qi8>;
-    "People": Enum<{
-        "PersonalIdentity": bigint;
-        "PersonalAlias": Anonymize<I6vki5ip88t309>;
-    }>;
+    "People": Anonymize<I73acfocrqvdej>;
     "ProofOfInk": Enum<{
         "AuthorizedApplyWithSig": SS58String;
         "ReferredCandidate": SS58String;
@@ -2728,37 +2725,14 @@ export type I6qcki2jk2q6kk = AnonymousEnum<{
     "Score": Enum<{
         "AccountParticipant": SS58String;
     }>;
-    "PeopleLite": Enum<{
-        "LitePerson": SS58String;
-        "LiteAlias": Anonymize<I6vki5ip88t309>;
-    }>;
+    "PeopleLite": Anonymize<I7pjtuof4h7kgd>;
     "Resources": Enum<{
         "NotificationAlias": SizedHex<32>;
         "StmtStoreAlias": SizedHex<32>;
-        "LongTermStorageClaim": [SizedHex<32>, Anonymize<I7fnmgdak2nuqf>];
+        "LongTermStorageClaim": Anonymize<I2ug86gkqdgd3g>;
     }>;
-    "Members": Enum<{
-        "MemberAlias": [SizedHex<32>, Anonymize<I6vki5ip88t309>];
-        "SelfInclude": SizedHex<32>;
-    }>;
-    "Coinage": Enum<{
-        "Coin": {
-            "coin_id": SS58String;
-            "coin": Anonymize<I9i8qon1l4mjnl>;
-        };
-        "UnloadToken": {
-            "alias_proofs": Anonymize<Itom7fk49o0c9>;
-            "proven_msg": SizedHex<32>;
-            "fee": Enum<{
-                "Prepaid": undefined;
-                "FromOutput": {
-                    "fee_recycler_value": number;
-                    "fee_recycler_index": number;
-                };
-            }>;
-        };
-        "InfallibleUnpaidSigned": Anonymize<I4cbvqmqadhrea>;
-    }>;
+    "Members": Anonymize<Ic0vcjltseu2do>;
+    "Coinage": Anonymize<I5j82njrijbehc>;
     "Honour": Enum<{
         "Voter": {
             "aliases": {
@@ -2877,6 +2851,10 @@ export type I3in0d0lb61qi8 = AnonymousEnum<{
     "Relay": undefined;
     "SiblingParachain": number;
 }>;
+export type I73acfocrqvdej = AnonymousEnum<{
+    "PersonalIdentity": bigint;
+    "PersonalAlias": Anonymize<I6vki5ip88t309>;
+}>;
 export type I6vki5ip88t309 = {
     "revision": number;
     "ring": number;
@@ -2886,9 +2864,36 @@ export type Icq9999ubti4jr = {
     "alias": SizedHex<32>;
     "context": SizedHex<32>;
 };
+export type I7pjtuof4h7kgd = AnonymousEnum<{
+    "LitePerson": SS58String;
+    "LiteAlias": Anonymize<I6vki5ip88t309>;
+}>;
+export type I2ug86gkqdgd3g = [SizedHex<32>, Anonymize<I7fnmgdak2nuqf>];
 export type I7fnmgdak2nuqf = AnonymousEnum<{
     "People": undefined;
     "LitePeople": undefined;
+}>;
+export type Ic0vcjltseu2do = AnonymousEnum<{
+    "MemberAlias": [SizedHex<32>, Anonymize<I6vki5ip88t309>];
+    "SelfInclude": SizedHex<32>;
+}>;
+export type I5j82njrijbehc = AnonymousEnum<{
+    "Coin": {
+        "coin_id": SS58String;
+        "coin": Anonymize<I9i8qon1l4mjnl>;
+    };
+    "UnloadToken": {
+        "alias_proofs": Anonymize<Itom7fk49o0c9>;
+        "proven_msg": SizedHex<32>;
+        "fee": Enum<{
+            "Prepaid": undefined;
+            "FromOutput": {
+                "fee_recycler_value": number;
+                "fee_recycler_index": number;
+            };
+        }>;
+    };
+    "InfallibleUnpaidSigned": Anonymize<I4cbvqmqadhrea>;
 }>;
 export type I9i8qon1l4mjnl = {
     "instance_id": number;
@@ -6862,10 +6867,11 @@ export type I8vqqii9cbfqng = [SS58String, Anonymize<Ib55cg44k2chb5>];
 export type Ib55cg44k2chb5 = [SizedHex<4>, number, SizedHex<32>];
 export type Id77vvrgqmru2o = {
     "account_id": SS58String;
-    "reference": {
-        "period": number;
-        "seq": number;
-    };
+    "reference": Anonymize<I3uicqppkb16cm>;
+};
+export type I3uicqppkb16cm = {
+    "period": number;
+    "seq": number;
 };
 export type Ic66kva37scc9l = Array<{
     "account": SS58String;
@@ -7290,10 +7296,10 @@ export type Icnq7b25f59a5a = {
     }>;
 };
 export type I54dqge6p143aa = AnonymousEnum<{
-    "AccountsApiAllowance": FixedSizeArray<1, (Anonymize<I7qcffr6se5g9>) | undefined>;
-    "NotificationAllowance": FixedSizeArray<1, (Anonymize<I7qcffr6se5g9>) | undefined>;
-    "LitePersonStatementLimit": FixedSizeArray<1, (Anonymize<I7qcffr6se5g9>) | undefined>;
-    "PersonStatementLimit": FixedSizeArray<1, (Anonymize<I7qcffr6se5g9>) | undefined>;
+    "AccountsApiAllowance": Anonymize<Ifgi9ogkmn8u24>;
+    "NotificationAllowance": Anonymize<Ifgi9ogkmn8u24>;
+    "LitePersonStatementLimit": Anonymize<Ifgi9ogkmn8u24>;
+    "PersonStatementLimit": Anonymize<Ifgi9ogkmn8u24>;
     "StmtStoreSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
     "LiteStmtStoreSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
     "StmtStoreCleanupLimit": Anonymize<Idqsmalvqe2q98>;
@@ -7303,19 +7309,22 @@ export type I54dqge6p143aa = AnonymousEnum<{
     "LiteNotificationSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
     "NotificationPeriodDuration": Anonymize<Idqsmalvqe2q98>;
 }>;
+export type Ifgi9ogkmn8u24 = FixedSizeArray<1, (Anonymize<I7qcffr6se5g9>) | undefined>;
 export type Idqsmalvqe2q98 = FixedSizeArray<1, Anonymize<I4arjljr6dpflb>>;
 export type I1k572s4b0nqjl = AnonymousEnum<{
     "LongTermStoragePeriodDuration": Anonymize<Idqsmalvqe2q98>;
     "LongTermStorageGraceWindow": Anonymize<Idqsmalvqe2q98>;
     "LongTermStorageClaimsPerPeriod": Anonymize<Idqsmalvqe2q98>;
     "LongTermStorageCleanupLimit": Anonymize<Idqsmalvqe2q98>;
-    "LongTermStorageAllowanceForPeople": FixedSizeArray<1, Anonymize<I4h0d4o4m1mm3g>>;
-    "LongTermStorageAllowanceForLitePeople": FixedSizeArray<1, Anonymize<I4h0d4o4m1mm3g>>;
+    "LongTermStorageAllowanceForPeople": Anonymize<I3a55jj5i4nsbq>;
+    "LongTermStorageAllowanceForLitePeople": Anonymize<I3a55jj5i4nsbq>;
 }>;
+export type I3a55jj5i4nsbq = FixedSizeArray<1, Anonymize<I4h0d4o4m1mm3g>>;
 export type I4h0d4o4m1mm3g = (Anonymize<I604fvdaitg4kb>) | undefined;
 export type I3bu6kujnr1tcm = AnonymousEnum<{
-    "RegistrationFee": FixedSizeArray<1, Anonymize<I35p85j063s0il>>;
+    "RegistrationFee": Anonymize<Ia023ofm66k1pj>;
 }>;
+export type Ia023ofm66k1pj = FixedSizeArray<1, Anonymize<I35p85j063s0il>>;
 export type I7c0v5l51fkdhc = AnonymousEnum<{
     /**
      * Set the network suffix used by all product-context derivations.
@@ -12932,7 +12941,8 @@ export type I95iqep3b8snn9 = {
 };
 export type I6052turo9tavh = (Anonymize<I3qklfjubrljqh>) | undefined;
 export type Iemk0s5gdc9ruv = (Anonymize<I78s05f59eoi8b>) | undefined;
-export type I6f85d1dn5kg37 = ResultPayload<FixedSizeArray<2, bigint>, Anonymize<Ief86g08j4h0fi>>;
+export type I6f85d1dn5kg37 = ResultPayload<Anonymize<I200n1ov5tbcvr>, Anonymize<Ief86g08j4h0fi>>;
+export type I200n1ov5tbcvr = FixedSizeArray<2, bigint>;
 export type Ic9chtjtbivej0 = AnonymousEnum<{
     "System": Anonymize<Iekve0i6djpd9f>;
     "ParachainSystem": Anonymize<I3u72uvpuo4qrt>;
@@ -13112,13 +13122,14 @@ export type TransactionValidityTransactionSource = Enum<{
     "External": undefined;
 }>;
 export declare const TransactionValidityTransactionSource: GetEnum<TransactionValidityTransactionSource>;
-export type I9ask1o4tfvcvs = ResultPayload<{
+export type I9ask1o4tfvcvs = ResultPayload<Anonymize<I6g5lcd9vf2cr0>, Anonymize<I5nrjkj9qumobs>>;
+export type I6g5lcd9vf2cr0 = {
     "priority": bigint;
     "requires": Anonymize<Itom7fk49o0c9>;
     "provides": Anonymize<Itom7fk49o0c9>;
     "longevity": bigint;
     "propagate": boolean;
-}, Anonymize<I5nrjkj9qumobs>>;
+};
 export type I4ph3d1eepnmr1 = {
     "keys": Uint8Array;
     "proof": Uint8Array;
@@ -16706,4 +16717,4203 @@ export type I8j08ksppshajc = ResultPayload<{
     "forwarded_xcms": Anonymize<Ialhmrpub9sefe>;
 }, Anonymize<I55ku9c5gk50hb>>;
 export type I40k710moo3ghm = (SizedHex<64>) | undefined;
+export type Ifb7rrpc7se1pf = Array<{
+    "phase": Phase;
+    "event": Anonymize<Icp4vbpsdqqomn>;
+    "topics": Anonymize<Ic5m5lp1oioo8r>;
+}>;
+export type Icp4vbpsdqqomn = AnonymousEnum<{
+    "System": Anonymize<I20icluru3u1l4>;
+    "ParachainSystem": Anonymize<Icbsekf57miplo>;
+    "MultiBlockMigrations": Anonymize<I94co7vj7h6bo>;
+    "Balances": Anonymize<I4fnlpbm5metqt>;
+    "TransactionPayment": TransactionPaymentEvent;
+    "Assets": Anonymize<Ia8v0gq53fp7hi>;
+    "AssetRate": Anonymize<I51qnoi21es512>;
+    "AssetTxPayment": Anonymize<Ie598chmfqlqa>;
+    "AssetsHolder": Anonymize<I5kfiipatvg4ru>;
+    "OriginRestriction": Anonymize<I8ue05lvmrgm7d>;
+    "AssetConversion": Anonymize<Ich9v3uben2ahg>;
+    "PoolAssets": Anonymize<Ibse1c0pgtcdtn>;
+    "AccumulateForward": Anonymize<Ia1s29bc0jgg7a>;
+    "CollatorSelection": Anonymize<I4srakrmf0fspo>;
+    "Session": Anonymize<I6ue0ck5fc3u44>;
+    "ValidatorCollators": Anonymize<I1ajuttn484m0g>;
+    "XcmpQueue": Anonymize<Idsqc7mhp6nnle>;
+    "PolkadotXcm": Anonymize<If95hivmqmkiku>;
+    "CumulusXcm": Anonymize<I5uv57c3fffoi9>;
+    "MessageQueue": Anonymize<I2kosejppk3jon>;
+    "Utility": Anonymize<Ie3vvdclil5a9k>;
+    "Multisig": Anonymize<I5bbesi51v049c>;
+    "Proxy": Anonymize<Ibk4frg68a2iu6>;
+    "Identity": Anonymize<I61jql9dtdddel>;
+    "People": Anonymize<Idundv7m4eqe4f>;
+    "DummyDim": Anonymize<Inci5ucc4j6it>;
+    "PeopleLite": Anonymize<Idq8v6dcede0la>;
+    "Resources": Anonymize<Idecckd4an2cm8>;
+    "ChunksManager": Anonymize<I2g1s4krv9s4p2>;
+    "Members": Anonymize<If4h4847mmr709>;
+    "Coinage": Anonymize<Ieehpqgbgsesj1>;
+    "MembersNotifier": Anonymize<Ieg96uk2l11u40>;
+    "Parameters": Anonymize<I9m26acqv66bgr>;
+    "NetworkSuffix": Anonymize<I9svlea5bgeoju>;
+}>;
+export type I20icluru3u1l4 = AnonymousEnum<{
+    /**
+     * An extrinsic completed successfully.
+     */
+    "ExtrinsicSuccess": Anonymize<Ia82mnkmeo2rhc>;
+    /**
+     * An extrinsic failed.
+     */
+    "ExtrinsicFailed": Anonymize<Ifr4ukb7vc1fuv>;
+    /**
+     * `:code` was updated to the code with the given hash.
+     */
+    "CodeUpdated": Anonymize<I1jm8m1rh9e20v>;
+    /**
+     * A new account was created.
+     */
+    "NewAccount": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * An account was reaped.
+     */
+    "KilledAccount": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * On on-chain remark happened.
+     */
+    "Remarked": Anonymize<I855j4i3kr8ko1>;
+    /**
+     * An upgrade was authorized.
+     */
+    "UpgradeAuthorized": Anonymize<Ibgl04rn6nbfm6>;
+    /**
+     * An invalid authorized upgrade was rejected while trying to apply it.
+     */
+    "RejectedInvalidAuthorizedUpgrade": Anonymize<I1kbm4st86or1v>;
+}>;
+export type Ifr4ukb7vc1fuv = {
+    "dispatch_error": Anonymize<Ism6uljm4r2l6>;
+    "dispatch_info": Anonymize<Ic9s8f85vjtncc>;
+};
+export type Ism6uljm4r2l6 = AnonymousEnum<{
+    "Other": undefined;
+    "CannotLookup": undefined;
+    "BadOrigin": undefined;
+    "Module": Enum<{
+        "System": Anonymize<I5o0s7c8q1cc9b>;
+        "ParachainSystem": Anonymize<Icjkr35j4tmg7k>;
+        "Timestamp": undefined;
+        "ParachainInfo": undefined;
+        "MultiBlockMigrations": Anonymize<Iaaqq5jevtahm8>;
+        "WeightReclaim": undefined;
+        "RelayRandomness": undefined;
+        "Balances": Anonymize<Idj13i7adlomht>;
+        "TransactionPayment": undefined;
+        "Assets": Anonymize<Ide093k05nogkn>;
+        "AssetRate": Anonymize<I3qgd61cgli6cp>;
+        "AssetTxPayment": undefined;
+        "AssetsHolder": Anonymize<I3rc9953c1unod>;
+        "OriginRestriction": Anonymize<I8pd5n1lppndg2>;
+        "AssetConversion": Anonymize<Id19hmjndp1blq>;
+        "PoolAssets": Anonymize<Ide093k05nogkn>;
+        "AccumulateForward": undefined;
+        "Authorship": undefined;
+        "CollatorSelection": Anonymize<I36bcffk2387dv>;
+        "Session": Anonymize<I1e07dgbaqd1sq>;
+        "Aura": undefined;
+        "AuraExt": undefined;
+        "ValidatorCollators": Anonymize<I6o72l26aoph4>;
+        "AuthorityDiscovery": undefined;
+        "XcmpQueue": Anonymize<I14eacp8h2lvb8>;
+        "PolkadotXcm": Anonymize<I4vcvo9od6afmt>;
+        "CumulusXcm": undefined;
+        "MessageQueue": Anonymize<I5iupade5ag2dp>;
+        "Utility": Anonymize<I8dt2g2hcrgh36>;
+        "Multisig": Anonymize<Ia76qmhhg4jvb9>;
+        "Proxy": Anonymize<Iuvt54ei4cehc>;
+        "VerifySignature": undefined;
+        "Identity": Anonymize<Ib8gja1crqq8kd>;
+        "People": Anonymize<I9bvdenihblqci>;
+        "DummyDim": Anonymize<I4dumqe8b5q0ce>;
+        "PeopleLite": Anonymize<Id29e8kvu67l4k>;
+        "Resources": Anonymize<I5v45f2fnqovb0>;
+        "ChunksManager": Anonymize<I81gtj1f3ennke>;
+        "Members": Anonymize<Ib6rlqd5v9o9bd>;
+        "Coinage": Anonymize<Idtui7tb3vl26l>;
+        "MembersNotifier": Anonymize<I1ar2oa2gutnp5>;
+        "Parameters": undefined;
+        "NetworkSuffix": Anonymize<Ifvri7ski7d2q7>;
+    }>;
+    "ConsumerRemaining": undefined;
+    "NoProviders": undefined;
+    "TooManyConsumers": undefined;
+    "Token": TokenError;
+    "Arithmetic": ArithmeticError;
+    "Transactional": TransactionalError;
+    "Exhausted": undefined;
+    "Corruption": undefined;
+    "Unavailable": undefined;
+    "RootNotAllowed": undefined;
+    "Trie": Anonymize<Idh4cj79bvroj8>;
+}>;
+export type Ide093k05nogkn = AnonymousEnum<{
+    /**
+     * Account balance must be greater than or equal to the transfer amount.
+     */
+    "BalanceLow": undefined;
+    /**
+     * The account to alter does not exist.
+     */
+    "NoAccount": undefined;
+    /**
+     * The signing account has no permission to do the operation.
+     */
+    "NoPermission": undefined;
+    /**
+     * The given asset ID is unknown.
+     */
+    "Unknown": undefined;
+    /**
+     * The origin account is frozen.
+     */
+    "Frozen": undefined;
+    /**
+     * The asset ID is already taken.
+     */
+    "InUse": undefined;
+    /**
+     * Invalid witness data given.
+     */
+    "BadWitness": undefined;
+    /**
+     * Minimum balance should be non-zero.
+     */
+    "MinBalanceZero": undefined;
+    /**
+     * Unable to increment the consumer reference counters on the account. Either no provider
+     * reference exists to allow a non-zero balance of a non-self-sufficient asset, or one
+     * fewer then the maximum number of consumers has been reached.
+     */
+    "UnavailableConsumer": undefined;
+    /**
+     * Invalid metadata given.
+     */
+    "BadMetadata": undefined;
+    /**
+     * No approval exists that would allow the transfer.
+     */
+    "Unapproved": undefined;
+    /**
+     * The source account would not survive the transfer and it needs to stay alive.
+     */
+    "WouldDie": undefined;
+    /**
+     * The asset-account already exists.
+     */
+    "AlreadyExists": undefined;
+    /**
+     * The asset-account doesn't have an associated deposit.
+     */
+    "NoDeposit": undefined;
+    /**
+     * The operation would result in funds being burned.
+     */
+    "WouldBurn": undefined;
+    /**
+     * The asset is a live asset and is actively being used. Usually emit for operations such
+     * as `start_destroy` which require the asset to be in a destroying state.
+     */
+    "LiveAsset": undefined;
+    /**
+     * The asset is not live, and likely being destroyed.
+     */
+    "AssetNotLive": undefined;
+    /**
+     * The asset status is not the expected status.
+     */
+    "IncorrectStatus": undefined;
+    /**
+     * The asset should be frozen before the given operation.
+     */
+    "NotFrozen": undefined;
+    /**
+     * Callback action resulted in error
+     */
+    "CallbackFailed": undefined;
+    /**
+     * The asset ID is not the one required by [`Config::AssetIdAllocator`].
+     */
+    "BadAssetId": undefined;
+    /**
+     * The [`Config::AssetIdAllocator`] cannot allocate the asset ID: the id space is
+     * exhausted.
+     */
+    "AssetIdAllocationFailed": undefined;
+    /**
+     * The asset cannot be destroyed because some accounts for this asset contain freezes.
+     */
+    "ContainsFreezes": undefined;
+    /**
+     * The asset cannot be destroyed because some accounts for this asset contain holds.
+     */
+    "ContainsHolds": undefined;
+    /**
+     * Tried setting too many reserves.
+     */
+    "TooManyReserves": undefined;
+    /**
+     * The asset deposit could not be fully moved due to a lock or freeze on the owner.
+     */
+    "IncompleteDepositTransfer": undefined;
+}>;
+export type Id19hmjndp1blq = AnonymousEnum<{
+    /**
+     * Provided asset pair is not supported for pool.
+     */
+    "InvalidAssetPair": undefined;
+    /**
+     * Pool already exists.
+     */
+    "PoolExists": undefined;
+    /**
+     * Desired amount can't be zero.
+     */
+    "WrongDesiredAmount": undefined;
+    /**
+     * Provided amount should be greater than or equal to the existential deposit/asset's
+     * minimal amount.
+     */
+    "AmountOneLessThanMinimal": undefined;
+    /**
+     * Provided amount should be greater than or equal to the existential deposit/asset's
+     * minimal amount.
+     */
+    "AmountTwoLessThanMinimal": undefined;
+    /**
+     * Reserve needs to always be greater than or equal to the existential deposit/asset's
+     * minimal amount.
+     */
+    "ReserveLeftLessThanMinimal": undefined;
+    /**
+     * Desired amount can't be equal to the pool reserve.
+     */
+    "AmountOutTooHigh": undefined;
+    /**
+     * The pool doesn't exist.
+     */
+    "PoolNotFound": undefined;
+    /**
+     * An overflow happened.
+     */
+    "Overflow": undefined;
+    /**
+     * The minimal amount requirement for the first token in the pair wasn't met.
+     */
+    "AssetOneDepositDidNotMeetMinimum": undefined;
+    /**
+     * The minimal amount requirement for the second token in the pair wasn't met.
+     */
+    "AssetTwoDepositDidNotMeetMinimum": undefined;
+    /**
+     * The minimal amount requirement for the first token in the pair wasn't met.
+     */
+    "AssetOneWithdrawalDidNotMeetMinimum": undefined;
+    /**
+     * The minimal amount requirement for the second token in the pair wasn't met.
+     */
+    "AssetTwoWithdrawalDidNotMeetMinimum": undefined;
+    /**
+     * Optimal calculated amount is less than desired.
+     */
+    "OptimalAmountLessThanDesired": undefined;
+    /**
+     * Insufficient liquidity minted.
+     */
+    "InsufficientLiquidityMinted": undefined;
+    /**
+     * Requested liquidity can't be zero.
+     */
+    "ZeroLiquidity": undefined;
+    /**
+     * Amount can't be zero.
+     */
+    "ZeroAmount": undefined;
+    /**
+     * Calculated amount out is less than provided minimum amount.
+     */
+    "ProvidedMinimumNotSufficientForSwap": undefined;
+    /**
+     * Provided maximum amount is not sufficient for swap.
+     */
+    "ProvidedMaximumNotSufficientForSwap": undefined;
+    /**
+     * The provided path must consists of 2 assets at least.
+     */
+    "InvalidPath": undefined;
+    /**
+     * The provided path must consists of unique assets.
+     */
+    "NonUniquePath": undefined;
+    /**
+     * It was not possible to get or increment the Id of the pool.
+     */
+    "IncorrectPoolAssetId": undefined;
+    /**
+     * The destination account cannot exist with the swapped funds.
+     */
+    "BelowMinimum": undefined;
+    /**
+     * The pool exists but has no liquidity (at least one of the reserves is zero).
+     */
+    "PoolEmpty": undefined;
+    /**
+     * The fee exceeds [`Config::MaxSwapFee`].
+     */
+    "FeeTooHigh": undefined;
+    /**
+     * The pool account can't send one of its assets (e.g. the asset class is frozen or the
+     * pool account is blocked).
+     */
+    "PoolUnavailable": undefined;
+}>;
+export type I6o72l26aoph4 = AnonymousEnum<{
+    /**
+     * The era of the set is not newer than the era of the stored set.
+     */
+    "StaleEra": undefined;
+    /**
+     * The set has more validators than [`Config::MaxValidators`].
+     */
+    "TooManyValidators": undefined;
+    /**
+     * The report period must be greater than zero.
+     */
+    "ZeroReportPeriod": undefined;
+    /**
+     * The expected era duration must be greater than zero.
+     */
+    "ZeroExpectedEraDuration": undefined;
+    /**
+     * The report margin must be greater than zero.
+     */
+    "ZeroReportMargin": undefined;
+    /**
+     * The report margin is above [`Config::MaxReportMargin`].
+     */
+    "ReportMarginTooHigh": undefined;
+}>;
+export type I14eacp8h2lvb8 = AnonymousEnum<{
+    /**
+     * Setting the queue config failed since one of its values was invalid.
+     */
+    "BadQueueConfig": undefined;
+    /**
+     * The execution is already suspended.
+     */
+    "AlreadySuspended": undefined;
+    /**
+     * The execution is already resumed.
+     */
+    "AlreadyResumed": undefined;
+    /**
+     * There are too many active outbound channels.
+     */
+    "TooManyActiveOutboundChannels": undefined;
+    /**
+     * The message is too big.
+     */
+    "TooBig": undefined;
+    /**
+     * The page couldn't be processed, but it should be retried.
+     */
+    "RetryPage": undefined;
+}>;
+export type I9bvdenihblqci = AnonymousEnum<{
+    /**
+     * The supplied identifier does not represent a person.
+     */
+    "NotPerson": undefined;
+    /**
+     * The given person has no associated key.
+     */
+    "NoKey": undefined;
+    /**
+     * The context is not a member of those allowed to have account aliases held.
+     */
+    "InvalidContext": undefined;
+    /**
+     * The account is not known.
+     */
+    "InvalidAccount": undefined;
+    /**
+     * The account is already in use under another alias.
+     */
+    "AccountInUse": undefined;
+    /**
+     * The proof is invalid.
+     */
+    "InvalidProof": undefined;
+    /**
+     * The signature is invalid.
+     */
+    "InvalidSignature": undefined;
+    /**
+     * There are not yet any members of our personhood set.
+     */
+    "NoMembers": undefined;
+    /**
+     * The root cannot be finalized as there are still unpushed members.
+     */
+    "Incomplete": undefined;
+    /**
+     * The root is still fresh.
+     */
+    "StillFresh": undefined;
+    /**
+     * Too many members have been pushed.
+     */
+    "TooManyMembers": undefined;
+    /**
+     * Key already in use by another person.
+     */
+    "KeyAlreadyInUse": undefined;
+    /**
+     * The old key was not found when expected.
+     */
+    "KeyNotFound": undefined;
+    /**
+     * Could not push member into the ring.
+     */
+    "CouldNotPush": undefined;
+    /**
+     * The record is already using this key.
+     */
+    "SameKey": undefined;
+    /**
+     * Personal Id was not reserved.
+     */
+    "PersonalIdNotReserved": undefined;
+    /**
+     * Personal Id has never been reserved.
+     */
+    "PersonalIdReservationCannotRenew": undefined;
+    /**
+     * Personal Id was not reserved or not already recognized.
+     */
+    "PersonalIdNotReservedOrNotRecognized": undefined;
+    /**
+     * Ring cannot be merged if it's the top ring.
+     */
+    "InvalidRing": undefined;
+    /**
+     * Ring cannot be built while there are suspensions pending.
+     */
+    "SuspensionsPending": undefined;
+    /**
+     * Ring cannot be merged if it's not below 1/2 capacity.
+     */
+    "RingAboveMergeThreshold": undefined;
+    /**
+     * Suspension indices provided are invalid.
+     */
+    "InvalidSuspensions": undefined;
+    /**
+     * An mutating action was queued when there was no mutation session in progress.
+     */
+    "NoMutationSession": undefined;
+    /**
+     * An mutating session could not be started.
+     */
+    "CouldNotStartMutationSession": undefined;
+    /**
+     * Cannot merge rings while a suspension session is in progress.
+     */
+    "SuspensionSessionInProgress": undefined;
+    /**
+     * The alias mapping is not stale.
+     */
+    "AliasNotStale": undefined;
+    /**
+     * Call is too late or too early.
+     */
+    "TimeOutOfRange": undefined;
+    /**
+     * Alias <-> Account is already set and up to date.
+     */
+    "AliasAccountAlreadySet": undefined;
+    /**
+     * Personhood cannot be resumed if it is not suspended.
+     */
+    "NotSuspended": undefined;
+    /**
+     * Personhood is suspended.
+     */
+    "Suspended": undefined;
+    /**
+     * Invalid state for attempted key migration.
+     */
+    "InvalidKeyMigration": undefined;
+    /**
+     * Invalid suspension of a key belonging to a person whose index in the ring has already
+     * been included in the pending suspensions list.
+     */
+    "KeyAlreadySuspended": undefined;
+    /**
+     * The onboarding size must not exceed the maximum ring size.
+     */
+    "InvalidOnboardingSize": undefined;
+    /**
+     * The member key is not valid for the crypto.
+     */
+    "InvalidMemberKey": undefined;
+    /**
+     * The people collection has already been created.
+     */
+    "PeopleCollectionAlreadyExists": undefined;
+    /**
+     * The provided alias does not match the account's current alias mapping.
+     */
+    "AliasMismatch": undefined;
+    /**
+     * None of the supplied aliases were stale.
+     */
+    "NoStaleAliases": undefined;
+    /**
+     * A personal id appears more than once in a suspension batch.
+     */
+    "DuplicateSuspension": undefined;
+}>;
+export type Id29e8kvu67l4k = AnonymousEnum<{
+    /**
+     * No attestation allowance.
+     */
+    "NoAttestationAllowance": undefined;
+    /**
+     * The signature created by the candidate's account is invalid.
+     */
+    "InvalidAttestationSignature": undefined;
+    /**
+     * The signature created by the candidate's ring vrf key is invalid.
+     */
+    "InvalidProofOfOwnership": undefined;
+    /**
+     * The candidate is already registered.
+     */
+    "AlreadyRegistered": undefined;
+    /**
+     * The ring VRF key is already enrolled by another lite person.
+     */
+    "KeyAlreadyInUse": undefined;
+    /**
+     * The account is already in use.
+     */
+    "AccountInUse": undefined;
+    /**
+     * The alias <-> account mapping is already set and current.
+     */
+    "AliasAccountAlreadySet": undefined;
+    /**
+     * The alias <-> account mapping is not set.
+     */
+    "AliasAccountNotSet": undefined;
+    /**
+     * The requested alias setup block window is invalid for the current block.
+     */
+    "CallBlockOutOfRange": undefined;
+    /**
+     * The alias context is invalid.
+     */
+    "InvalidAliasContext": undefined;
+    /**
+     * The lite people member collection has not been initialized yet.
+     */
+    "LitePeopleCollectionNotCreated": undefined;
+    /**
+     * The consumer registration account does not match the candidate.
+     */
+    "InvalidConsumerRegistrationAccount": undefined;
+    /**
+     * The paid registrations allowed in the current period are used up.
+     */
+    "PaidRegistrationLimitReached": undefined;
+    /**
+     * The number of lite people reached `MaxLitePeople`.
+     */
+    "TooManyLitePeople": undefined;
+}>;
+export type I5v45f2fnqovb0 = AnonymousEnum<{
+    /**
+     * Username does not fit the requirements.
+     */
+    "InvalidUsername": undefined;
+    /**
+     * Username is already taken.
+     */
+    "UsernameTaken": undefined;
+    /**
+     * Consumer is already registered.
+     */
+    "AlreadyRegistered": undefined;
+    /**
+     * Provided proof of ownership is invalid.
+     */
+    "InvalidProofOfOwnership": undefined;
+    /**
+     * Person is not registered as a consumer.
+     */
+    "NotRegistered": undefined;
+    /**
+     * Consumer is not a full person.
+     */
+    "NotFullPerson": undefined;
+    /**
+     * Attempted to update person authorization too early.
+     */
+    "TouchNotReady": undefined;
+    /**
+     * Reservation is not active.
+     */
+    "NoReservation": undefined;
+    /**
+     * The linked lite identity is not the active holder of the reservation.
+     */
+    "NotReservationHolder": undefined;
+    /**
+     * The username in the reservation request is already taken.
+     */
+    "UsernameReservationTaken": undefined;
+    /**
+     * The reservation has not expired.
+     */
+    "ReservationFresh": undefined;
+    /**
+     * There is no lite consumer to be linked.
+     */
+    "NoLinkedIdentity": undefined;
+    /**
+     * The lite consumer is already linked to a full person consumer.
+     */
+    "AlreadyLinked": undefined;
+    /**
+     * The person's authorization has not expired yet.
+     */
+    "PersonAuthNotExpired": undefined;
+    /**
+     * The person has already been demoted.
+     */
+    "AlreadyDemoted": undefined;
+    /**
+     * Queue for this username is full.
+     */
+    "QueueFull": undefined;
+    /**
+     * Account is not in the queue for this username.
+     */
+    "NotInQueue": undefined;
+    /**
+     * Account already has a reservation for another username.
+     */
+    "AlreadyHasReservation": undefined;
+    /**
+     * Notification sequence is invalid for the consumer.
+     */
+    "InvalidNotificationSequence": undefined;
+    /**
+     * Notification period is outside the accepted claim window.
+     */
+    "InvalidNotificationPeriod": undefined;
+    /**
+     * Notification registration is not expired yet.
+     */
+    "NotificationRegistrationNotExpired": undefined;
+    /**
+     * Notification registration already exists for the alias/context.
+     */
+    "NotificationRegistrationAlreadyExists": undefined;
+    /**
+     * The statement store slot entry was written at the current timestamp.
+     */
+    "StmtStoreReplacementTooEarly": undefined;
+    /**
+     * The provided `limit` exceeds `LongTermStorageCleanupLimit`.
+     */
+    "LongTermStorageCleanupLimitExceeded": undefined;
+    /**
+     * The statement store slot already has an entry for this period.
+     */
+    "StmtStoreSlotAlreadyClaimed": undefined;
+    /**
+     * No statement store allowance entry exists for the alias in this period.
+     */
+    "StmtStoreEntryNotFound": undefined;
+    /**
+     * The statement account already holds the statement store slot.
+     */
+    "StmtStoreReplacementSameAccount": undefined;
+    /**
+     * The `since` witness differs from the timestamp recorded in the slot entry.
+     */
+    "StmtStoreReplacementSinceMismatch": undefined;
+}>;
+export type Ib6rlqd5v9o9bd = AnonymousEnum<{
+    /**
+     * The supplied identifier does not represent a member.
+     */
+    "NotMember": undefined;
+    /**
+     * Ring has no root.
+     */
+    "NoRoot": undefined;
+    /**
+     * The proof is invalid.
+     */
+    "InvalidProof": undefined;
+    /**
+     * The root cannot be finalized as there are still unpushed members.
+     */
+    "Incomplete": undefined;
+    /**
+     * Too many members have been pushed.
+     */
+    "TooManyMembers": undefined;
+    /**
+     * Key already in use by another member.
+     */
+    "KeyAlreadyInUse": undefined;
+    /**
+     * The old key was not found when expected.
+     */
+    "KeyNotFound": undefined;
+    /**
+     * Could not push member into the ring.
+     */
+    "CouldNotPush": undefined;
+    /**
+     * The ring index is not valid for the requested operation: it is the top ring used for
+     * onboarding or it refers to an empty ring.
+     */
+    "InvalidRing": undefined;
+    /**
+     * Ring cannot be built while there are suspensions pending.
+     */
+    "SuspensionsPending": undefined;
+    /**
+     * Ring cannot be merged if it's not below 1/2 capacity.
+     */
+    "RingAboveMergeThreshold": undefined;
+    /**
+     * Suspension indices provided are invalid.
+     */
+    "InvalidSuspensions": undefined;
+    /**
+     * A mutating action was queued when there was no removal session in progress.
+     */
+    "NoRemovalSession": undefined;
+    /**
+     * A removal session could not be started.
+     */
+    "CouldNotStartRemovalSession": undefined;
+    /**
+     * Cannot merge rings while a removal session is in progress.
+     */
+    "RemovalSessionInProgress": undefined;
+    /**
+     * Invalid suspension of a key belonging to a member whose index in the ring has already
+     * been included in the pending suspensions list.
+     */
+    "KeyAlreadySuspended": undefined;
+    /**
+     * The onboarding size must not exceed the maximum ring size.
+     */
+    "InvalidOnboardingSize": undefined;
+    /**
+     * The member key is not valid for the crypto.
+     */
+    "InvalidMemberKey": undefined;
+    /**
+     * The collection does not exist.
+     */
+    "CollectionNotFound": undefined;
+    /**
+     * The collection already exists.
+     */
+    "CollectionAlreadyExists": undefined;
+    /**
+     * The identifier belonged to a deleted collection and cannot be reused.
+     */
+    "IdentifierRetired": undefined;
+    /**
+     * Too many collections for this owner.
+     */
+    "TooManyCollections": undefined;
+    /**
+     * Flexible collections must use the MaxFlexibleRingExponent ring size.
+     */
+    "InvalidRingSizeForFlexible": undefined;
+    /**
+     * The ring exponent is not supported.
+     */
+    "InvalidRingExponent": undefined;
+    /**
+     * Insufficient members in the queue to onboard.
+     */
+    "PrematureOnboarding": undefined;
+    /**
+     * The collection is marked for deletion and cannot be modified.
+     */
+    "CollectionMarkedForDeletion": undefined;
+    /**
+     * The caller is not the owner of the collection.
+     */
+    "NotCollectionOwner": undefined;
+    /**
+     * The member is not in the onboarding queue.
+     */
+    "NotOnboarding": undefined;
+    /**
+     * There is no ring root to build.
+     */
+    "NothingToBuild": undefined;
+    /**
+     * Only the rings of a flexible collection can be merged.
+     */
+    "CollectionNotFlexible": undefined;
+}>;
+export type I1kbm4st86or1v = {
+    "code_hash": SizedHex<32>;
+    "error": Anonymize<Ism6uljm4r2l6>;
+};
+export type I4fnlpbm5metqt = AnonymousEnum<{
+    /**
+     * An account was created with some free balance.
+     */
+    "Endowed": Anonymize<Icv68aq8841478>;
+    /**
+     * An account was removed whose balance was non-zero but below ExistentialDeposit,
+     * resulting in an outright loss.
+     */
+    "DustLost": Anonymize<Ic262ibdoec56a>;
+    /**
+     * Transfer succeeded.
+     */
+    "Transfer": Anonymize<Iflcfm9b6nlmdd>;
+    /**
+     * A balance was set by root.
+     */
+    "BalanceSet": Anonymize<Ijrsf4mnp3eka>;
+    /**
+     * Some balance was reserved (moved from free to reserved).
+     */
+    "Reserved": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some balance was unreserved (moved from reserved to free).
+     */
+    "Unreserved": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some balance was moved from the reserve of the first account to the second account.
+     * Final argument indicates the destination balance type.
+     */
+    "ReserveRepatriated": Anonymize<I8tjvj9uq4b7hi>;
+    /**
+     * Some amount was deposited (e.g. for transaction fees).
+     */
+    "Deposit": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some amount was withdrawn from the account (e.g. for transaction fees).
+     */
+    "Withdraw": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some amount was removed from the account (e.g. for misbehavior).
+     */
+    "Slashed": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some amount was minted into an account.
+     */
+    "Minted": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some credit was balanced and added to the TotalIssuance.
+     */
+    "MintedCredit": Anonymize<I3qt1hgg4djhgb>;
+    /**
+     * Some amount was burned from an account.
+     */
+    "Burned": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some debt has been dropped from the Total Issuance.
+     */
+    "BurnedDebt": Anonymize<I3qt1hgg4djhgb>;
+    /**
+     * Some amount was suspended from an account (it can be restored later).
+     */
+    "Suspended": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some amount was restored into an account.
+     */
+    "Restored": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * An account was upgraded.
+     */
+    "Upgraded": Anonymize<I4cbvqmqadhrea>;
+    /**
+     * Total issuance was increased by `amount`, creating a credit to be balanced.
+     */
+    "Issued": Anonymize<I3qt1hgg4djhgb>;
+    /**
+     * Total issuance was decreased by `amount`, creating a debt to be balanced.
+     */
+    "Rescinded": Anonymize<I3qt1hgg4djhgb>;
+    /**
+     * Some balance was locked.
+     */
+    "Locked": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some balance was unlocked.
+     */
+    "Unlocked": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some balance was frozen.
+     */
+    "Frozen": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * Some balance was thawed.
+     */
+    "Thawed": Anonymize<Id5fm4p8lj5qgi>;
+    /**
+     * The `TotalIssuance` was forcefully changed.
+     */
+    "TotalIssuanceForced": Anonymize<I4fooe9dun9o0t>;
+    /**
+     * Some balance was placed on hold.
+     */
+    "Held": Anonymize<Iuuj3tgtkg1pu>;
+    /**
+     * Held balance was burned from an account.
+     */
+    "BurnedHeld": Anonymize<Iuuj3tgtkg1pu>;
+    /**
+     * A transfer of `amount` on hold from `source` to `dest` was initiated.
+     */
+    "TransferOnHold": Anonymize<I4t1glfrstlcki>;
+    /**
+     * The `transferred` balance is placed on hold at the `dest` account.
+     */
+    "TransferAndHold": Anonymize<Ic1bm0oanda8o>;
+    /**
+     * Some balance was released from hold.
+     */
+    "Released": Anonymize<Iuuj3tgtkg1pu>;
+    /**
+     * An unexpected/defensive event was triggered.
+     */
+    "Unexpected": Anonymize<Iph9c4rn81ub2>;
+}>;
+export type Iuuj3tgtkg1pu = {
+    "reason": Anonymize<I55cfbts12g4jn>;
+    "who": SS58String;
+    "amount": bigint;
+};
+export type I55cfbts12g4jn = AnonymousEnum<{
+    "Session": Anonymize<I6bkr3dqv753nc>;
+    "PolkadotXcm": Anonymize<Ideiof6273rsoe>;
+    "Coinage": Anonymize<Ieqojrm25nlh9q>;
+}>;
+export type I4t1glfrstlcki = {
+    "reason": Anonymize<I55cfbts12g4jn>;
+    "source": SS58String;
+    "dest": SS58String;
+    "amount": bigint;
+};
+export type Ic1bm0oanda8o = {
+    "reason": Anonymize<I55cfbts12g4jn>;
+    "source": SS58String;
+    "dest": SS58String;
+    "transferred": bigint;
+};
+export type Ia8v0gq53fp7hi = AnonymousEnum<{
+    /**
+     * Some asset class was created.
+     */
+    "Created": Anonymize<Icqe266pmnr25o>;
+    /**
+     * Some assets were issued.
+     */
+    "Issued": Anonymize<I5hoiph0lqphp>;
+    /**
+     * Some assets were transferred.
+     */
+    "Transferred": Anonymize<I5k7oropl9ofc7>;
+    /**
+     * Some assets were destroyed.
+     */
+    "Burned": Anonymize<I48vagp1omigob>;
+    /**
+     * The management team changed.
+     */
+    "TeamChanged": Anonymize<Ib5tst4ppem1g6>;
+    /**
+     * The owner changed.
+     */
+    "OwnerChanged": Anonymize<Ibn64edsrg3737>;
+    /**
+     * Some account `who` was frozen.
+     */
+    "Frozen": Anonymize<I83r9d02dh47j9>;
+    /**
+     * Some account `who` was thawed.
+     */
+    "Thawed": Anonymize<I83r9d02dh47j9>;
+    /**
+     * Some asset `asset_id` was frozen.
+     */
+    "AssetFrozen": Anonymize<I22bm4d7re21j9>;
+    /**
+     * Some asset `asset_id` was thawed.
+     */
+    "AssetThawed": Anonymize<I22bm4d7re21j9>;
+    /**
+     * Accounts were destroyed for given asset.
+     */
+    "AccountsDestroyed": Anonymize<I3jnhifvaeuama>;
+    /**
+     * Approvals were destroyed for given asset.
+     */
+    "ApprovalsDestroyed": Anonymize<I8n1gia0lo42ok>;
+    /**
+     * An asset class is in the process of being destroyed.
+     */
+    "DestructionStarted": Anonymize<I22bm4d7re21j9>;
+    /**
+     * An asset class was destroyed.
+     */
+    "Destroyed": Anonymize<I22bm4d7re21j9>;
+    /**
+     * Some asset class was force-created.
+     */
+    "ForceCreated": Anonymize<Ibn64edsrg3737>;
+    /**
+     * New metadata has been set for an asset.
+     */
+    "MetadataSet": Anonymize<I6gb0o7lqjfdjq>;
+    /**
+     * Metadata has been cleared for an asset.
+     */
+    "MetadataCleared": Anonymize<I22bm4d7re21j9>;
+    /**
+     * (Additional) funds have been approved for transfer to a destination account.
+     */
+    "ApprovedTransfer": Anonymize<Idh36v6iegkmpq>;
+    /**
+     * An approval for account `delegate` was cancelled by `owner`.
+     */
+    "ApprovalCancelled": Anonymize<I27hnueutmchbe>;
+    /**
+     * An `amount` was transferred in its entirety from `owner` to `destination` by
+     * the approved `delegate`.
+     */
+    "TransferredApproved": Anonymize<Iectm2em66uhao>;
+    /**
+     * An asset has had its attributes changed by the `Force` origin.
+     */
+    "AssetStatusChanged": Anonymize<I22bm4d7re21j9>;
+    /**
+     * The min_balance of an asset has been updated by the asset owner.
+     */
+    "AssetMinBalanceChanged": Anonymize<I7q57goff3j72h>;
+    /**
+     * Some account `who` was created with a deposit from `depositor`.
+     */
+    "Touched": Anonymize<Ibe49veu9i9nro>;
+    /**
+     * Some account `who` was blocked.
+     */
+    "Blocked": Anonymize<I83r9d02dh47j9>;
+    /**
+     * Some assets were deposited (e.g. for transaction fees).
+     */
+    "Deposited": Anonymize<I1rnkmiu7usb82>;
+    /**
+     * Some assets were withdrawn from the account (e.g. for transaction fees).
+     */
+    "Withdrawn": Anonymize<I1rnkmiu7usb82>;
+    /**
+     * Reserve information was set or updated for `asset_id`.
+     */
+    "ReservesUpdated": Anonymize<Ig6jnoe1clkm7>;
+    /**
+     * Reserve information was removed for `asset_id`.
+     */
+    "ReservesRemoved": Anonymize<I22bm4d7re21j9>;
+    /**
+     * Some assets were issued as Credit (no owner yet).
+     */
+    "IssuedCredit": Anonymize<Ibtugueatkkr9s>;
+    /**
+     * Some assets Credit was destroyed.
+     */
+    "BurnedCredit": Anonymize<Ibtugueatkkr9s>;
+    /**
+     * Some assets were burned and a Debt was created.
+     */
+    "IssuedDebt": Anonymize<Ibtugueatkkr9s>;
+    /**
+     * Some assets Debt was destroyed (and assets issued).
+     */
+    "BurnedDebt": Anonymize<Ibtugueatkkr9s>;
+}>;
+export type Ig6jnoe1clkm7 = {
+    "asset_id": Anonymize<If9iqq7i64mur8>;
+    "reserves": Anonymize<I35l6p7kq19mr0>;
+};
+export type I5kfiipatvg4ru = AnonymousEnum<{
+    /**
+     * `who`s balance on hold was increased by `amount`.
+     */
+    "Held": Anonymize<I9hqv46f99ljor>;
+    /**
+     * `who`s balance on hold was decreased by `amount`.
+     */
+    "Released": Anonymize<I9hqv46f99ljor>;
+    /**
+     * `who`s balance on hold was burned by `amount`.
+     */
+    "Burned": Anonymize<I9hqv46f99ljor>;
+}>;
+export type I9hqv46f99ljor = {
+    "who": SS58String;
+    "asset_id": Anonymize<If9iqq7i64mur8>;
+    "reason": Anonymize<I55cfbts12g4jn>;
+    "amount": bigint;
+};
+export type I8ue05lvmrgm7d = AnonymousEnum<{
+    /**
+     * Usage for an entity is cleaned.
+     */
+    "UsageCleaned": Anonymize<Ido6vc09vm92is>;
+}>;
+export type Ido6vc09vm92is = {
+    "entity": Anonymize<I3rpk0cunceaoh>;
+};
+export type I3rpk0cunceaoh = AnonymousEnum<{
+    "PersonalAlias": SizedHex<32>;
+    "PersonalIdentity": bigint;
+    "LitePerson": SS58String;
+    "LiteAlias": SizedHex<32>;
+    "StmtStoreHolder": SizedHex<32>;
+}>;
+export type Ich9v3uben2ahg = AnonymousEnum<{
+    /**
+     * A successful call of the `CreatePool` extrinsic will create this event.
+     */
+    "PoolCreated": Anonymize<I1q546n7mmm8nk>;
+    /**
+     * A pool's swap fee was set, either at creation via [`Pallet::create_pool_with_fee`]
+     * or afterwards via [`Pallet::set_pool_fee`].
+     */
+    "PoolFeeSet": Anonymize<I2hobtgm9calao>;
+    /**
+     * A successful call of the `AddLiquidity` extrinsic will create this event.
+     */
+    "LiquidityAdded": Anonymize<If7i5aoh4lk0a1>;
+    /**
+     * A successful call of the `RemoveLiquidity` extrinsic will create this event.
+     */
+    "LiquidityRemoved": Anonymize<If9prqbk25189q>;
+    /**
+     * Assets have been converted from one to another. Both `SwapExactTokenForToken`
+     * and `SwapTokenForExactToken` will generate this event.
+     */
+    "SwapExecuted": Anonymize<Icugn66dlnp8rd>;
+    /**
+     * Assets have been converted from one to another.
+     */
+    "SwapCreditExecuted": Anonymize<I1bfrt15apsnp>;
+    /**
+     * Pool has been touched in order to fulfill operational requirements.
+     */
+    "Touched": Anonymize<Id3old33tr9erj>;
+}>;
+export type I2hobtgm9calao = {
+    /**
+     * The pool whose fee was set.
+     */
+    "pool_id": Anonymize<If21n82i0516em>;
+    /**
+     * The swap fee now applied to the pool.
+     */
+    "fee": number;
+};
+export type Ia1s29bc0jgg7a = AnonymousEnum<{
+    /**
+     * Successfully forwarded accumulated funds to the destination.
+     */
+    "ForwardSucceeded": Anonymize<I3qt1hgg4djhgb>;
+    /**
+     * Failed to forward funds. They will remain in the accumulation account
+     * and forwarding will be retried after another `TransferPeriod` blocks.
+     */
+    "ForwardFailed": Anonymize<I3qt1hgg4djhgb>;
+}>;
+export type I1ajuttn484m0g = AnonymousEnum<{
+    /**
+     * A validator set was stored for an era.
+     */
+    "ValidatorSetReceived": Anonymize<Ie2ueldg5604p8>;
+    /**
+     * The maximum number of validator collators was changed.
+     */
+    "MaxCollatorsSet": Anonymize<I1va6ni5gna2c0>;
+    /**
+     * No external set is stored, so no validators were returned for the session, with or
+     * without a cap. This happens in the sessions after this pallet is added to a runtime and
+     * before the first set arrives, so it is not an `UnexpectedKind`.
+     */
+    "NothingToDraw": undefined;
+    /**
+     * `drawn_len` of the `external_len` validators of the set of `era`, all with registered
+     * keys, were returned for a session and recorded in [`DrawnCollators`]. `new_external` is
+     * `true` at the first rotation after a set arrives or the cap changes, and `false` at the
+     * later ones, which return the previous draw again.
+     */
+    "CollatorsDrawn": Anonymize<I63db31qmhr06h>;
+    /**
+     * The number of blocks between two reports was changed.
+     */
+    "ReportPeriodSet": Anonymize<I7ts20td7b1pmf>;
+    /**
+     * The block counts of `authors` authors were removed. The `reported` of them in the
+     * stored set were handed to the reporter and the others were dropped.
+     */
+    "BlocksReported": Anonymize<I8i86v6s5f0fhk>;
+    /**
+     * The reporter rejected the block counts. The counts of the `kept` authors in the stored
+     * set are kept for the next report, and those of the `dropped` other authors were
+     * removed.
+     */
+    "BlocksReportFailed": Anonymize<I723rmgkbhkmf1>;
+    /**
+     * The expected time from the arrival of a set to the end of its era was changed.
+     */
+    "ExpectedEraDurationSet": Anonymize<I1i6t85s8phv1c>;
+    /**
+     * The time before the expected end of an era at which the counts are reported was
+     * changed.
+     */
+    "ReportMarginSet": Anonymize<Iafqlkh2lsreic>;
+    /**
+     * Something that should never happen happened. See [`UnexpectedKind`].
+     */
+    "Unexpected": Anonymize<Ieu6e00pq9lomb>;
+}>;
+export type Ie2ueldg5604p8 = {
+    "era": number;
+    "count": number;
+};
+export type I1va6ni5gna2c0 = {
+    "max": Anonymize<I7djrum9bjcn9k>;
+};
+export type I7djrum9bjcn9k = AnonymousEnum<{
+    "All": undefined;
+    "UpTo": number;
+    "None": undefined;
+}>;
+export type I63db31qmhr06h = {
+    "era": number;
+    "external_len": number;
+    "drawn_len": number;
+    "new_external": boolean;
+};
+export type I8i86v6s5f0fhk = {
+    "authors": number;
+    "reported": number;
+};
+export type I723rmgkbhkmf1 = {
+    "kept": number;
+    "dropped": number;
+};
+export type Iafqlkh2lsreic = {
+    "margin": bigint;
+};
+export type Ieu6e00pq9lomb = AnonymousEnum<{
+    "NoPreviousDrawSet": undefined;
+    "StoredSetUndecodable": undefined;
+}>;
+export type Ie3vvdclil5a9k = AnonymousEnum<{
+    /**
+     * Batch of dispatches did not complete fully. Index of first failing dispatch given, as
+     * well as the error.
+     */
+    "BatchInterrupted": Anonymize<Idp0i0p7tgqla6>;
+    /**
+     * Batch of dispatches completed fully with no error.
+     */
+    "BatchCompleted": undefined;
+    /**
+     * Batch of dispatches completed but has errors.
+     */
+    "BatchCompletedWithErrors": undefined;
+    /**
+     * A single item within a Batch of dispatches has completed with no error.
+     */
+    "ItemCompleted": undefined;
+    /**
+     * A single item within a Batch of dispatches has completed with error.
+     */
+    "ItemFailed": Anonymize<Ieq7ansffun0eq>;
+    /**
+     * A call was dispatched.
+     */
+    "DispatchedAs": Anonymize<I1v9p5fu3no5ti>;
+    /**
+     * Main call was dispatched.
+     */
+    "IfElseMainSuccess": undefined;
+    /**
+     * The fallback call was dispatched.
+     */
+    "IfElseFallbackCalled": Anonymize<I4qh8r7q16ba06>;
+}>;
+export type Idp0i0p7tgqla6 = {
+    "index": number;
+    "error": Anonymize<Ism6uljm4r2l6>;
+};
+export type Ieq7ansffun0eq = {
+    "error": Anonymize<Ism6uljm4r2l6>;
+};
+export type I1v9p5fu3no5ti = {
+    "result": Anonymize<I23l5d04o1i1r5>;
+};
+export type I23l5d04o1i1r5 = ResultPayload<undefined, Anonymize<Ism6uljm4r2l6>>;
+export type I4qh8r7q16ba06 = {
+    "main_error": Anonymize<Ism6uljm4r2l6>;
+};
+export type I5bbesi51v049c = AnonymousEnum<{
+    /**
+     * A new multisig operation has begun.
+     */
+    "NewMultisig": Anonymize<Iep27ialq4a7o7>;
+    /**
+     * A multisig operation has been approved by someone.
+     */
+    "MultisigApproval": Anonymize<Iasu5jvoqr43mv>;
+    /**
+     * A multisig operation has been executed.
+     */
+    "MultisigExecuted": Anonymize<I1p5do19qtsf0g>;
+    /**
+     * A multisig operation has been cancelled.
+     */
+    "MultisigCancelled": Anonymize<I5qolde99acmd1>;
+    /**
+     * The deposit for a multisig operation has been updated/poked.
+     */
+    "DepositPoked": Anonymize<I8gtde5abn1g9a>;
+}>;
+export type I1p5do19qtsf0g = {
+    "approving": SS58String;
+    "timepoint": Anonymize<Itvprrpb0nm3o>;
+    "multisig": SS58String;
+    "call_hash": SizedHex<32>;
+    "result": Anonymize<I23l5d04o1i1r5>;
+};
+export type Ibk4frg68a2iu6 = AnonymousEnum<{
+    /**
+     * A proxy was executed correctly, with the given.
+     */
+    "ProxyExecuted": Anonymize<I1v9p5fu3no5ti>;
+    /**
+     * A pure account has been created by new proxy with given
+     * disambiguation index and proxy type.
+     */
+    "PureCreated": Anonymize<Iquobi9ukq7tb>;
+    /**
+     * A pure proxy was killed by its spawner.
+     */
+    "PureKilled": Anonymize<I4mj21qcksiuf3>;
+    /**
+     * An announcement was placed to make a call in the future.
+     */
+    "Announced": Anonymize<I2ur0oeqg495j8>;
+    /**
+     * A proxy was added.
+     */
+    "ProxyAdded": Anonymize<I8v2su1f60qoae>;
+    /**
+     * A proxy was removed.
+     */
+    "ProxyRemoved": Anonymize<I8v2su1f60qoae>;
+    /**
+     * A deposit stored for proxies or announcements was poked / updated.
+     */
+    "DepositPoked": Anonymize<I1bhd210c3phjj>;
+}>;
+export type I61jql9dtdddel = AnonymousEnum<{
+    /**
+     * A name was set or reset (which will remove all judgements).
+     */
+    "IdentitySet": Anonymize<I4cbvqmqadhrea>;
+    /**
+     * A name was cleared, and the given balance returned.
+     */
+    "IdentityCleared": Anonymize<Iep1lmt6q3s6r3>;
+    /**
+     * A name was removed and the given balance slashed.
+     */
+    "IdentityKilled": Anonymize<Iep1lmt6q3s6r3>;
+    /**
+     * A judgement was asked from a registrar.
+     */
+    "JudgementRequested": Anonymize<I1fac16213rie2>;
+    /**
+     * A judgement request was retracted.
+     */
+    "JudgementUnrequested": Anonymize<I1fac16213rie2>;
+    /**
+     * A judgement was given by a registrar.
+     */
+    "JudgementGiven": Anonymize<Ifjt77oc391o43>;
+    /**
+     * A registrar was added.
+     */
+    "RegistrarAdded": Anonymize<Itvt1jsipv0lc>;
+    /**
+     * A registrar was removed.
+     */
+    "RegistrarRemoved": Anonymize<Itvt1jsipv0lc>;
+    /**
+     * A sub-identity was added to an identity and the deposit paid.
+     */
+    "SubIdentityAdded": Anonymize<Ick3mveut33f44>;
+    /**
+     * An account's sub-identities were set (in bulk).
+     */
+    "SubIdentitiesSet": Anonymize<I719lqkkbtikbl>;
+    /**
+     * A given sub-account's associated name was changed by its super-identity.
+     */
+    "SubIdentityRenamed": Anonymize<Ie4intrc3n8jfu>;
+    /**
+     * A sub-identity was removed from an identity and the deposit freed.
+     */
+    "SubIdentityRemoved": Anonymize<Ick3mveut33f44>;
+    /**
+     * A sub-identity was cleared, and the given deposit repatriated from the
+     * main identity account to the sub-identity account.
+     */
+    "SubIdentityRevoked": Anonymize<Ick3mveut33f44>;
+    /**
+     * A username authority was added.
+     */
+    "AuthorityAdded": Anonymize<I2rg5btjrsqec0>;
+    /**
+     * A username authority was removed.
+     */
+    "AuthorityRemoved": Anonymize<I2rg5btjrsqec0>;
+    /**
+     * A username was set for `who`.
+     */
+    "UsernameSet": Anonymize<Ibdqerrooruuq9>;
+    /**
+     * A username was queued, but `who` must accept it prior to `expiration`.
+     */
+    "UsernameQueued": Anonymize<I8u2ba9jeiu6q0>;
+    /**
+     * A queued username passed its expiration without being claimed and was removed.
+     */
+    "PreapprovalExpired": Anonymize<I7ieadb293k6b4>;
+    /**
+     * A username was set as a primary and can be looked up from `who`.
+     */
+    "PrimaryUsernameSet": Anonymize<Ibdqerrooruuq9>;
+    /**
+     * A dangling username (as in, a username corresponding to an account that has removed its
+     * identity) has been removed.
+     */
+    "DanglingUsernameRemoved": Anonymize<Ibdqerrooruuq9>;
+    /**
+     * A username has been unbound.
+     */
+    "UsernameUnbound": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * A username has been removed.
+     */
+    "UsernameRemoved": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * A username has been killed.
+     */
+    "UsernameKilled": Anonymize<Ie5l999tf7t2te>;
+}>;
+export type Idecckd4an2cm8 = AnonymousEnum<{
+    /**
+     * A person has registered as a consumer.
+     */
+    "PersonRegistered": Anonymize<I9vf1so75dnrom>;
+    /**
+     * A lite person has registered as a consumer.
+     */
+    "LitePersonRegistered": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * Notification statement usage has been assigned for a sequence.
+     */
+    "NotificationStmtUsageSet": Anonymize<I9hg8vptgbqai>;
+    /**
+     * Notification statement usage has been removed.
+     */
+    "NotificationStmtUsageRemoved": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * A person's authorization was touched.
+     */
+    "PersonAuthorizationTouched": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * An expired username reservation was removed.
+     */
+    "ExpiredUsernameReservationRemoved": Anonymize<I28tfrqrmts741>;
+    /**
+     * A consumer's identifier key was updated.
+     */
+    "IdentifierKeyUpdated": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * The username reservation duration was set.
+     */
+    "UsernameReservationDurationSet": Anonymize<I1i6t85s8phv1c>;
+    /**
+     * An anonymous statement store allowance was granted.
+     */
+    "StmtStoreAllowanceSet": Anonymize<I9hg8vptgbqai>;
+    /**
+     * Expired statement store allowances were cleaned up.
+     */
+    "StmtStoreAllowancesCleared": Anonymize<I16m4f7hclkkad>;
+    /**
+     * A full person was demoted due to expired authorization.
+     */
+    "PersonDemoted": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * Long-term storage has been claimed for an account.
+     */
+    "LongTermStorageClaimed": Anonymize<I5dvnb65dm4f56>;
+    /**
+     * A long-term storage claim was accepted but the downstream allocation failed. The alias
+     * is still marked spent for the period.
+     */
+    "LongTermStorageAllocationFailed": Anonymize<I5dvnb65dm4f56>;
+    /**
+     * Expired long-term storage aliases have been cleared for a period.
+     */
+    "LongTermStorageAliasesCleared": Anonymize<I2abip8j5bmg27>;
+    /**
+     * The statement account holding a statement store slot was replaced.
+     */
+    "StmtStoreAccountReplaced": Anonymize<I8krsejker7sle>;
+}>;
+export type I8krsejker7sle = {
+    "alias": SizedHex<32>;
+    "period": number;
+    "seq": number;
+    "previous_account": SS58String;
+    "new_account": SS58String;
+};
+export type I9m26acqv66bgr = AnonymousEnum<{
+    /**
+     * A Parameter was set.
+     *
+     * Is also emitted when the value was not changed.
+     */
+    "Updated": Anonymize<I2ah16hc0cg7ui>;
+}>;
+export type I2ah16hc0cg7ui = {
+    /**
+     * The key that was updated.
+     */
+    "key": Anonymize<Ianu2t9dp31nrd>;
+    /**
+     * The old value before this call.
+     */
+    "old_value"?: (Anonymize<Idinc81vo9rg5t>) | undefined;
+    /**
+     * The new value after this call.
+     */
+    "new_value"?: (Anonymize<Idinc81vo9rg5t>) | undefined;
+};
+export type Ianu2t9dp31nrd = AnonymousEnum<{
+    "StatementStorage": Enum<{
+        "StmtStoreSlotsPerPeriod": undefined;
+        "LiteStmtStoreSlotsPerPeriod": undefined;
+        "StmtStoreCleanupLimit": undefined;
+        "StmtStoreGraceWindow": undefined;
+        "NotificationSlotsPerPeriod": undefined;
+        "LiteNotificationSlotsPerPeriod": undefined;
+        "LitePersonStatementLimit": undefined;
+        "PersonStatementLimit": undefined;
+    }>;
+    "BulletinStorage": Enum<{
+        "BulletinChainLocation": undefined;
+        "LongTermStorageClaimsPerPeriod": undefined;
+        "LongTermStorageCleanupLimit": undefined;
+        "LongTermStorageAllowanceForPeople": undefined;
+        "LongTermStorageAllowanceForLitePeople": undefined;
+        "BulletinTransactionStoragePalletIndex": undefined;
+    }>;
+    "OriginRestriction": Enum<{
+        "PeopleIdentityAndAliasAllowanceMax": undefined;
+        "PeopleIdentityAndAliasAllowanceRecovery": undefined;
+        "LitePeopleAllowanceMax": undefined;
+        "LitePeopleAllowanceRecovery": undefined;
+    }>;
+    "LitePersonhood": Enum<{
+        "RegistrationFee": undefined;
+        "PaidRegistrationThreshold": undefined;
+        "PaidRegistrationPeriod": undefined;
+        "PaidRegistrationsPerPeriod": undefined;
+        "MaxLitePeople": undefined;
+    }>;
+    "Coinage": Enum<{
+        "LoadDepositPrice": undefined;
+        "InstanceCreationDeposit": undefined;
+        "MaximumAge": undefined;
+        "UnloadTokenAllowancePerTimePeriodForPeople": undefined;
+        "UnloadTokenAllowancePerTimePeriodForLitePeople": undefined;
+        "MaxFreeUnloadTokensPerTimePeriod": undefined;
+    }>;
+}>;
+export type Idinc81vo9rg5t = AnonymousEnum<{
+    "StatementStorage": Enum<{
+        "StmtStoreSlotsPerPeriod": number;
+        "LiteStmtStoreSlotsPerPeriod": number;
+        "StmtStoreCleanupLimit": number;
+        "StmtStoreGraceWindow": number;
+        "NotificationSlotsPerPeriod": number;
+        "LiteNotificationSlotsPerPeriod": number;
+        "LitePersonStatementLimit": Anonymize<I7qcffr6se5g9>;
+        "PersonStatementLimit": Anonymize<I7qcffr6se5g9>;
+    }>;
+    "BulletinStorage": Enum<{
+        "BulletinChainLocation": Anonymize<If9iqq7i64mur8>;
+        "LongTermStorageClaimsPerPeriod": number;
+        "LongTermStorageCleanupLimit": number;
+        "LongTermStorageAllowanceForPeople": Anonymize<I604fvdaitg4kb>;
+        "LongTermStorageAllowanceForLitePeople": Anonymize<I604fvdaitg4kb>;
+        "BulletinTransactionStoragePalletIndex": number;
+    }>;
+    "OriginRestriction": Enum<{
+        "PeopleIdentityAndAliasAllowanceMax": bigint;
+        "PeopleIdentityAndAliasAllowanceRecovery": bigint;
+        "LitePeopleAllowanceMax": bigint;
+        "LitePeopleAllowanceRecovery": bigint;
+    }>;
+    "LitePersonhood": Enum<{
+        "RegistrationFee": bigint;
+        "PaidRegistrationThreshold": number;
+        "PaidRegistrationPeriod": number;
+        "PaidRegistrationsPerPeriod": number;
+        "MaxLitePeople": number;
+    }>;
+    "Coinage": Enum<{
+        "LoadDepositPrice": bigint;
+        "InstanceCreationDeposit": bigint;
+        "MaximumAge": number;
+        "UnloadTokenAllowancePerTimePeriodForPeople": bigint;
+        "UnloadTokenAllowancePerTimePeriodForLitePeople": bigint;
+        "MaxFreeUnloadTokensPerTimePeriod": number;
+    }>;
+}>;
+export type I4qf4oknjsi9at = AnonymousEnum<{
+    "Generic": Anonymize<I48i407regf59r>;
+    "Specific": {
+        "sent_at": number;
+        "sender": number;
+        "reverse_idx": number;
+    };
+}>;
+export type I9jt2pjo72tbp4 = Array<{
+    "id": Anonymize<I55cfbts12g4jn>;
+    "amount": bigint;
+}>;
+export type Iaboab6sji8k0d = Array<[SS58String, Anonymize<Id5euearrustgp>]>;
+export type Id5euearrustgp = {
+    "aura": SizedHex<32>;
+    "authority_discovery": SizedHex<32>;
+};
+export type Iajos9qgrld4kq = {
+    "era": number;
+    "validators": Anonymize<Ia2lhg7l2hilo3>;
+};
+export type Idmdhtjjdtik3j = {
+    "era": number;
+    "collators": Anonymize<Ia2lhg7l2hilo3>;
+};
+export type I1m14v0fm6u520 = AnonymousEnum<{
+    "Idle": undefined;
+    "AwaitingQueue": undefined;
+    "AwaitingEnactment": undefined;
+}>;
+export type I979jq9f9pd6v7 = {
+    "key": SizedHex<32>;
+    "account"?: Anonymize<Ihfphjolmsqq1>;
+    "history": {
+        "recognized_since"?: Anonymize<I35p85j063s0il>;
+        "periods": Array<{
+            "start": bigint;
+            "end": bigint;
+        }>;
+        "settled": bigint;
+    };
+};
+export type I26puo0cdh1vjn = {
+    "period": number;
+    "registrations": number;
+};
+export type I1ti8nqokp9tlp = {
+    "account_id": SS58String;
+    "seq": number;
+    "since": bigint;
+    "allowance": Anonymize<I7qcffr6se5g9>;
+};
+export type Ib4e2umpp07heu = {
+    "account_id": SS58String;
+    "reference": Anonymize<I3uicqppkb16cm>;
+    "allowance": Anonymize<I7qcffr6se5g9>;
+};
+export type I68bgtos3ma58f = AnonymousEnum<{
+    /**
+     * Transfer some liquid free balance to another account.
+     *
+     * `transfer_allow_death` will set the `FreeBalance` of the sender and receiver.
+     * If the sender's account is below the existential deposit as a result
+     * of the transfer, the account will be reaped.
+     *
+     * The dispatch origin for this call must be `Signed` by the transactor.
+     */
+    "transfer_allow_death": Anonymize<I4ktuaksf5i1gk>;
+    /**
+     * Exactly as `transfer_allow_death`, except the origin must be root and the source account
+     * may be specified.
+     */
+    "force_transfer": Anonymize<I9bqtpv2ii35mp>;
+    /**
+     * Same as the [`transfer_allow_death`] call, but with a check that the transfer will not
+     * kill the origin account.
+     *
+     * 99% of the time you want [`transfer_allow_death`] instead.
+     *
+     * [`transfer_allow_death`]: struct.Pallet.html#method.transfer
+     */
+    "transfer_keep_alive": Anonymize<I4ktuaksf5i1gk>;
+    /**
+     * Transfer the entire transferable balance from the caller account.
+     *
+     * NOTE: This function only attempts to transfer _transferable_ balances. This means that
+     * any locked, reserved, or existential deposits (when `keep_alive` is `true`), will not be
+     * transferred by this function. To ensure that this function results in a killed account,
+     * you might need to prepare the account by removing any reference counters, storage
+     * deposits, etc...
+     *
+     * The dispatch origin of this call must be Signed.
+     *
+     * - `dest`: The recipient of the transfer.
+     * - `keep_alive`: A boolean to determine if the `transfer_all` operation should send all
+     * of the funds the account has, causing the sender account to be killed (false), or
+     * transfer everything except at least the existential deposit, which will guarantee to
+     * keep the sender account alive (true).
+     */
+    "transfer_all": Anonymize<I9j7pagd6d4bda>;
+    /**
+     * Unreserve some balance from a user by force.
+     *
+     * Only acts on the part of the reserved balance that does not back a hold or a named
+     * reserve.
+     *
+     * Can only be called by ROOT.
+     */
+    "force_unreserve": Anonymize<I2h9pmio37r7fb>;
+    /**
+     * Unreserve some balance of the named reserve `id` from a user by force.
+     *
+     * Only acts on that named reserve, and never on the part of the reserved balance that
+     * backs a hold.
+     *
+     * Can only be called by ROOT.
+     */
+    "force_unreserve_named": Anonymize<I6ttpe3gh5nsqi>;
+    /**
+     * Upgrade a specified account.
+     *
+     * - `origin`: Must be `Signed`.
+     * - `who`: The account to be upgraded.
+     *
+     * This will waive the transaction fee if at least all but 10% of the accounts needed to
+     * be upgraded. (We let some not have to be upgraded just in order to allow for the
+     * possibility of churn).
+     */
+    "upgrade_accounts": Anonymize<Ibmr18suc9ikh9>;
+    /**
+     * Set the regular balance of a given account.
+     *
+     * The dispatch origin for this call is `root`.
+     */
+    "force_set_balance": Anonymize<I9iq22t0burs89>;
+    /**
+     * Adjust the total issuance in a saturating way.
+     *
+     * Can only be called by root and always needs a positive `delta`.
+     *
+     * # Example
+     */
+    "force_adjust_total_issuance": Anonymize<I5u8olqbbvfnvf>;
+    /**
+     * Burn the specified liquid free balance from the origin account.
+     *
+     * If the origin's account ends up below the existential deposit as a result
+     * of the burn and `keep_alive` is false, the account will be reaped.
+     *
+     * Unlike sending funds to a _burn_ address, which merely makes the funds inaccessible,
+     * this `burn` operation will reduce total issuance by the amount _burned_.
+     */
+    "burn": Anonymize<I5utcetro501ir>;
+}>;
+export type I6ttpe3gh5nsqi = {
+    "id": SizedHex<8>;
+    "who": MultiAddress;
+    "amount": bigint;
+};
+export type I52be8isndtif4 = AnonymousEnum<{
+    /**
+     * Issue a new class of fungible assets from a public origin.
+     *
+     * This new asset class has no assets initially and its owner is the origin.
+     *
+     * The origin must conform to the configured `CreateOrigin` and have sufficient funds free.
+     *
+     * Funds of sender are reserved by `AssetDeposit`.
+     *
+     * Parameters:
+     * - `id`: The identifier of the new asset. This must not be currently in use to identify
+     * an existing asset. If [`Config::AssetIdAllocator`] requires a specific id, this must
+     * equal it.
+     * - `admin`: The admin of this class of assets. The admin is the initial address of each
+     * member of the asset class's admin team.
+     * - `min_balance`: The minimum balance of this new asset that any single account must
+     * have. If an account's balance is reduced below this, then it collapses to zero.
+     *
+     * Emits `Created` event when successful.
+     *
+     * Weight: `O(1)`
+     */
+    "create": Anonymize<I7t2thek61ghou>;
+    /**
+     * Issue a new class of fungible assets from a privileged origin.
+     *
+     * This new asset class has no assets initially.
+     *
+     * The origin must conform to `ForceOrigin`.
+     *
+     * Unlike `create`, no funds are reserved.
+     *
+     * Unlike `create`, the `id` does not have to be the one required by
+     * [`Config::AssetIdAllocator`]: a privileged origin may pick any `id`, which is then
+     * marked as allocated.
+     *
+     * # Warning
+     *
+     * Forcing an arbitrary `id` is dangerous: the pallet only checks that `id` is not
+     * *currently* in use, not that it was never used before. Reusing an id can corrupt state,
+     * most severely for bridged assets, where a collision breaks the local/remote mapping.
+     *
+     * - `id`: The identifier of the new asset. This must not be currently in use to identify
+     * an existing asset, and must never have been in use previously (see warning above).
+     * - `owner`: The owner of this class of assets. The owner has full superuser permissions
+     * over this asset, but may later change and configure the permissions using
+     * `transfer_ownership` and `set_team`.
+     * - `min_balance`: The minimum balance of this new asset that any single account must
+     * have. If an account's balance is reduced below this, then it collapses to zero.
+     *
+     * Emits `ForceCreated` event when successful.
+     *
+     * Weight: `O(1)`
+     */
+    "force_create": Anonymize<I61tdrsafr1vf3>;
+    /**
+     * Start the process of destroying a fungible asset class.
+     *
+     * `start_destroy` is the first in a series of extrinsics that should be called, to allow
+     * destruction of an asset class.
+     *
+     * The origin must conform to `ForceOrigin` or must be `Signed` by the asset's `owner`.
+     *
+     * - `id`: The identifier of the asset to be destroyed. This must identify an existing
+     * asset.
+     *
+     * It will fail with either [`Error::ContainsHolds`] or [`Error::ContainsFreezes`] if
+     * an account contains holds or freezes in place.
+     */
+    "start_destroy": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Destroy all accounts associated with a given asset.
+     *
+     * `destroy_accounts` should only be called after `start_destroy` has been called, and the
+     * asset is in a `Destroying` state.
+     *
+     * Due to weight restrictions, this function may need to be called multiple times to fully
+     * destroy all accounts. It will destroy `RemoveItemsLimit` accounts at a time.
+     *
+     * - `id`: The identifier of the asset to be destroyed. This must identify an existing
+     * asset.
+     *
+     * Each call emits the `Event::DestroyedAccounts` event.
+     */
+    "destroy_accounts": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Destroy all approvals associated with a given asset up to the max (T::RemoveItemsLimit).
+     *
+     * `destroy_approvals` should only be called after `start_destroy` has been called, and the
+     * asset is in a `Destroying` state.
+     *
+     * Due to weight restrictions, this function may need to be called multiple times to fully
+     * destroy all approvals. It will destroy `RemoveItemsLimit` approvals at a time.
+     *
+     * - `id`: The identifier of the asset to be destroyed. This must identify an existing
+     * asset.
+     *
+     * Each call emits the `Event::DestroyedApprovals` event.
+     */
+    "destroy_approvals": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Complete destroying asset and unreserve currency.
+     *
+     * `finish_destroy` should only be called after `start_destroy` has been called, and the
+     * asset is in a `Destroying` state. All accounts or approvals should be destroyed before
+     * hand.
+     *
+     * - `id`: The identifier of the asset to be destroyed. This must identify an existing
+     * asset.
+     *
+     * Each successful call emits the `Event::Destroyed` event.
+     */
+    "finish_destroy": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Mint assets of a particular class.
+     *
+     * The origin must be Signed and the sender must be the Issuer of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to have some amount minted.
+     * - `beneficiary`: The account to be credited with the minted assets.
+     * - `amount`: The amount of the asset to be minted.
+     *
+     * Emits `Issued` event when successful.
+     *
+     * Weight: `O(1)`
+     * Modes: Pre-existing balance of `beneficiary`; Account pre-existence of `beneficiary`.
+     */
+    "mint": Anonymize<Icfoe9q8d4vs8f>;
+    /**
+     * Reduce the balance of `who` by as much as possible up to `amount` assets of `id`.
+     *
+     * Origin must be Signed and the sender should be the Manager of the asset `id`.
+     *
+     * Bails with `NoAccount` if the `who` is already dead.
+     *
+     * - `id`: The identifier of the asset to have some amount burned.
+     * - `who`: The account to be debited from.
+     * - `amount`: The maximum amount by which `who`'s balance should be reduced.
+     *
+     * Emits `Burned` with the actual amount burned. If this takes the balance to below the
+     * minimum for the asset, then the amount burned is increased to take it to zero.
+     *
+     * Weight: `O(1)`
+     * Modes: Post-existence of `who`; Pre & post Zombie-status of `who`.
+     */
+    "burn": Anonymize<Ibrfmvjrg4trnb>;
+    /**
+     * Move some assets from the sender account to another.
+     *
+     * Origin must be Signed.
+     *
+     * - `id`: The identifier of the asset to have some amount transferred.
+     * - `target`: The account to be credited.
+     * - `amount`: The amount by which the sender's balance of assets should be reduced and
+     * `target`'s balance increased. The amount actually transferred may be slightly greater in
+     * the case that the transfer would otherwise take the sender balance above zero but below
+     * the minimum balance. Must be greater than zero.
+     *
+     * Emits `Transferred` with the actual amount transferred. If this takes the source balance
+     * to below the minimum for the asset, then the amount transferred is increased to take it
+     * to zero.
+     *
+     * Weight: `O(1)`
+     * Modes: Pre-existence of `target`; Post-existence of sender; Account pre-existence of
+     * `target`.
+     */
+    "transfer": Anonymize<Iedih7t34maii9>;
+    /**
+     * Move some assets from the sender account to another, keeping the sender account alive.
+     *
+     * Origin must be Signed.
+     *
+     * - `id`: The identifier of the asset to have some amount transferred.
+     * - `target`: The account to be credited.
+     * - `amount`: The amount by which the sender's balance of assets should be reduced and
+     * `target`'s balance increased. The amount actually transferred may be slightly greater in
+     * the case that the transfer would otherwise take the sender balance above zero but below
+     * the minimum balance. Must be greater than zero.
+     *
+     * Emits `Transferred` with the actual amount transferred. If this takes the source balance
+     * to below the minimum for the asset, then the amount transferred is increased to take it
+     * to zero.
+     *
+     * Weight: `O(1)`
+     * Modes: Pre-existence of `target`; Post-existence of sender; Account pre-existence of
+     * `target`.
+     */
+    "transfer_keep_alive": Anonymize<Iedih7t34maii9>;
+    /**
+     * Move some assets from one account to another.
+     *
+     * Origin must be Signed and the sender should be the Admin of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to have some amount transferred.
+     * - `source`: The account to be debited.
+     * - `dest`: The account to be credited.
+     * - `amount`: The amount by which the `source`'s balance of assets should be reduced and
+     * `dest`'s balance increased. The amount actually transferred may be slightly greater in
+     * the case that the transfer would otherwise take the `source` balance above zero but
+     * below the minimum balance. Must be greater than zero.
+     *
+     * Emits `Transferred` with the actual amount transferred. If this takes the source balance
+     * to below the minimum for the asset, then the amount transferred is increased to take it
+     * to zero.
+     *
+     * Weight: `O(1)`
+     * Modes: Pre-existence of `dest`; Post-existence of `source`; Account pre-existence of
+     * `dest`.
+     */
+    "force_transfer": Anonymize<I4e902qbfel1f1>;
+    /**
+     * Disallow further unprivileged transfers of an asset `id` from an account `who`. `who`
+     * must already exist as an entry in `Account`s of the asset. If you want to freeze an
+     * account that does not have an entry, use `touch_other` first.
+     *
+     * Origin must be Signed and the sender should be the Freezer of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to be frozen.
+     * - `who`: The account to be frozen.
+     *
+     * Emits `Frozen`.
+     *
+     * Weight: `O(1)`
+     */
+    "freeze": Anonymize<Ie4met0joi8sv0>;
+    /**
+     * Allow unprivileged transfers to and from an account again.
+     *
+     * Origin must be Signed and the sender should be the Admin of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to be frozen.
+     * - `who`: The account to be unfrozen.
+     *
+     * Emits `Thawed`.
+     *
+     * Weight: `O(1)`
+     */
+    "thaw": Anonymize<Ie4met0joi8sv0>;
+    /**
+     * Disallow further unprivileged transfers for the asset class.
+     *
+     * Origin must be Signed and the sender should be the Freezer of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to be frozen.
+     *
+     * Emits `Frozen`.
+     *
+     * Weight: `O(1)`
+     */
+    "freeze_asset": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Allow unprivileged transfers for the asset again.
+     *
+     * Origin must be Signed and the sender should be the Admin of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to be thawed.
+     *
+     * Emits `Thawed`.
+     *
+     * Weight: `O(1)`
+     */
+    "thaw_asset": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Change the Owner of an asset.
+     *
+     * Origin must be Signed and the sender should be the Owner of the asset `id`.
+     *
+     * The asset (and metadata) deposit is moved from the current to the new owner. Fails
+     * with [`Error::IncompleteDepositTransfer`] if a lock or freeze on the current owner
+     * blocks the full transfer; clear it and retry.
+     *
+     * - `id`: The identifier of the asset.
+     * - `owner`: The new Owner of this asset.
+     *
+     * Emits `OwnerChanged`.
+     *
+     * Weight: `O(1)`
+     */
+    "transfer_ownership": Anonymize<I1t8vq6a06ohhu>;
+    /**
+     * Change the Issuer, Admin and Freezer of an asset.
+     *
+     * Origin must be Signed and the sender should be the Owner of the asset `id`.
+     *
+     * - `id`: The identifier of the asset to be frozen.
+     * - `issuer`: The new Issuer of this asset.
+     * - `admin`: The new Admin of this asset.
+     * - `freezer`: The new Freezer of this asset.
+     *
+     * Emits `TeamChanged`.
+     *
+     * Weight: `O(1)`
+     */
+    "set_team": Anonymize<Icvt3pdunbinm7>;
+    /**
+     * Set the metadata for an asset.
+     *
+     * Origin must be Signed and the sender should be the Owner of the asset `id`.
+     *
+     * Funds of sender are reserved according to the formula:
+     * `MetadataDepositBase + MetadataDepositPerByte * (name.len + symbol.len)` taking into
+     * account any already reserved funds.
+     *
+     * - `id`: The identifier of the asset to update.
+     * - `name`: The user friendly name of this asset. Limited in length by `StringLimit`.
+     * - `symbol`: The exchange symbol for this asset. Limited in length by `StringLimit`.
+     * - `decimals`: The number of decimals this asset uses to represent one unit.
+     *
+     * Emits `MetadataSet`.
+     *
+     * Weight: `O(1)`
+     */
+    "set_metadata": Anonymize<I9ui3n41balr2q>;
+    /**
+     * Clear the metadata for an asset.
+     *
+     * Origin must be Signed and the sender should be the Owner of the asset `id`.
+     *
+     * Any deposit is freed for the asset owner.
+     *
+     * - `id`: The identifier of the asset to clear.
+     *
+     * Emits `MetadataCleared`.
+     *
+     * Weight: `O(1)`
+     */
+    "clear_metadata": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Force the metadata for an asset to some value.
+     *
+     * Origin must be ForceOrigin.
+     *
+     * Any deposit is left alone.
+     *
+     * - `id`: The identifier of the asset to update.
+     * - `name`: The user friendly name of this asset. Limited in length by `StringLimit`.
+     * - `symbol`: The exchange symbol for this asset. Limited in length by `StringLimit`.
+     * - `decimals`: The number of decimals this asset uses to represent one unit.
+     *
+     * Emits `MetadataSet`.
+     *
+     * Weight: `O(N + S)` where N and S are the length of the name and symbol respectively.
+     */
+    "force_set_metadata": Anonymize<I89sl7btgl24g2>;
+    /**
+     * Clear the metadata for an asset.
+     *
+     * Origin must be ForceOrigin.
+     *
+     * Any deposit is returned.
+     *
+     * - `id`: The identifier of the asset to clear.
+     *
+     * Emits `MetadataCleared`.
+     *
+     * Weight: `O(1)`
+     */
+    "force_clear_metadata": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Alter the attributes of a given asset.
+     *
+     * Origin must be `ForceOrigin`.
+     *
+     * - `id`: The identifier of the asset.
+     * - `owner`: The new Owner of this asset.
+     * - `issuer`: The new Issuer of this asset.
+     * - `admin`: The new Admin of this asset.
+     * - `freezer`: The new Freezer of this asset.
+     * - `min_balance`: The minimum balance of this new asset that any single account must
+     * have. If an account's balance is reduced below this, then it collapses to zero.
+     * - `is_sufficient`: Whether a non-zero balance of this asset is deposit of sufficient
+     * value to account for the state bloat associated with its balance storage. If set to
+     * `true`, then non-zero balances may be stored without a `consumer` reference (and thus
+     * an ED in the Balances pallet or whatever else is used to control user-account state
+     * growth).
+     * - `is_frozen`: Whether this asset class is frozen except for permissioned/admin
+     * instructions.
+     *
+     * Emits `AssetStatusChanged` with the identity of the asset.
+     *
+     * Weight: `O(1)`
+     */
+    "force_asset_status": Anonymize<I3u6g26k9kn96u>;
+    /**
+     * Approve an amount of asset for transfer by a delegated third-party account.
+     *
+     * Origin must be Signed.
+     *
+     * Ensures that `ApprovalDeposit` worth of `Currency` is reserved from signing account
+     * for the purpose of holding the approval. If some non-zero amount of assets is already
+     * approved from signing account to `delegate`, then it is topped up or unreserved to
+     * meet the right value.
+     *
+     * NOTE: The signing account does not need to own `amount` of assets at the point of
+     * making this call.
+     *
+     * - `id`: The identifier of the asset.
+     * - `delegate`: The account to delegate permission to transfer asset.
+     * - `amount`: The amount of asset that may be transferred by `delegate`. If there is
+     * already an approval in place, then this acts additively.
+     *
+     * Emits `ApprovedTransfer` on success.
+     *
+     * Weight: `O(1)`
+     */
+    "approve_transfer": Anonymize<If1invp94rsjms>;
+    /**
+     * Cancel all of some asset approved for delegated transfer by a third-party account.
+     *
+     * Origin must be Signed and there must be an approval in place between signer and
+     * `delegate`.
+     *
+     * Unreserves any deposit previously reserved by `approve_transfer` for the approval.
+     *
+     * - `id`: The identifier of the asset.
+     * - `delegate`: The account delegated permission to transfer asset.
+     *
+     * Emits `ApprovalCancelled` on success.
+     *
+     * Weight: `O(1)`
+     */
+    "cancel_approval": Anonymize<Ie5nc19gtiv5sv>;
+    /**
+     * Cancel all of some asset approved for delegated transfer by a third-party account.
+     *
+     * Origin must be either ForceOrigin or Signed origin with the signer being the Admin
+     * account of the asset `id`.
+     *
+     * Unreserves any deposit previously reserved by `approve_transfer` for the approval.
+     *
+     * - `id`: The identifier of the asset.
+     * - `delegate`: The account delegated permission to transfer asset.
+     *
+     * Emits `ApprovalCancelled` on success.
+     *
+     * Weight: `O(1)`
+     */
+    "force_cancel_approval": Anonymize<Iald3dgvt1hjkb>;
+    /**
+     * Transfer some asset balance from a previously delegated account to some third-party
+     * account.
+     *
+     * Origin must be Signed and there must be an approval in place by the `owner` to the
+     * signer.
+     *
+     * If the debit spends the approval in full, then any deposit previously reserved by
+     * `approve_transfer` is unreserved. The debit exceeds `amount` where transferring
+     * `amount` would leave `owner` holding a non-zero remainder below the asset's minimum
+     * balance, so a request smaller than the approval can still spend it in full.
+     *
+     * - `id`: The identifier of the asset.
+     * - `owner`: The account which previously approved for a transfer of at least the debit
+     * and from which the asset balance will be withdrawn.
+     * - `destination`: The account to which the debited balance will be transferred.
+     * - `amount`: The amount of assets to transfer.
+     *
+     * Emits `Transferred` on success.
+     *
+     * Weight: `O(1)`
+     */
+    "transfer_approved": Anonymize<Iurrhahet4gno>;
+    /**
+     * Create an asset account for non-provider assets.
+     *
+     * A deposit will be taken from the signer account.
+     *
+     * - `origin`: Must be Signed; the signer account must have sufficient funds for a deposit
+     * to be taken.
+     * - `id`: The identifier of the asset for the account to be created.
+     *
+     * Emits `Touched` event when successful.
+     */
+    "touch": Anonymize<Ibsk5g3rhm45pu>;
+    /**
+     * Return the deposit (if any) of an asset account or a consumer reference (if any) of an
+     * account.
+     *
+     * The origin must be Signed.
+     *
+     * - `id`: The identifier of the asset for which the caller would like the deposit
+     * refunded.
+     * - `allow_burn`: If `true` then assets may be destroyed in order to complete the refund.
+     *
+     * It will fail with either [`Error::ContainsHolds`] or [`Error::ContainsFreezes`] if
+     * the asset account contains holds or freezes in place.
+     *
+     * Emits `Refunded` event when successful.
+     */
+    "refund": Anonymize<I5tamv2nk8bj8o>;
+    /**
+     * Sets the minimum balance of an asset.
+     *
+     * Only works if there aren't any accounts that are holding the asset or if
+     * the new value of `min_balance` is less than the old one.
+     *
+     * Origin must be Signed and the sender has to be the Owner of the
+     * asset `id`.
+     *
+     * - `id`: The identifier of the asset.
+     * - `min_balance`: The new value of `min_balance`.
+     *
+     * Emits `AssetMinBalanceChanged` event when successful.
+     */
+    "set_min_balance": Anonymize<I8apq8e7c7qcpp>;
+    /**
+     * Create an asset account for `who`.
+     *
+     * A deposit will be taken from the signer account.
+     *
+     * - `origin`: Must be Signed; the signer account must have sufficient funds for a deposit
+     * to be taken.
+     * - `id`: The identifier of the asset for the account to be created, the asset status must
+     * be live.
+     * - `who`: The account to be created.
+     *
+     * Emits `Touched` event when successful.
+     */
+    "touch_other": Anonymize<Ie4met0joi8sv0>;
+    /**
+     * Return the deposit (if any) of a target asset account. Useful if you are the depositor.
+     *
+     * The origin must be Signed and either the account owner, depositor, or asset `Admin`. In
+     * order to burn a non-zero balance of the asset, the caller must be the account and should
+     * use `refund`.
+     *
+     * - `id`: The identifier of the asset for the account holding a deposit.
+     * - `who`: The account to refund.
+     *
+     * It will fail with either [`Error::ContainsHolds`] or [`Error::ContainsFreezes`] if
+     * the asset account contains holds or freezes in place.
+     *
+     * Emits `Refunded` event when successful.
+     */
+    "refund_other": Anonymize<Ie4met0joi8sv0>;
+    /**
+     * Disallow further unprivileged transfers of an asset `id` to and from an account `who`.
+     *
+     * Origin must be Signed and the sender should be the Freezer of the asset `id`.
+     *
+     * - `id`: The identifier of the account's asset.
+     * - `who`: The account to be unblocked.
+     *
+     * Emits `Blocked`.
+     *
+     * Weight: `O(1)`
+     */
+    "block": Anonymize<Ie4met0joi8sv0>;
+    /**
+     * Transfer the entire transferable balance from the caller asset account.
+     *
+     * NOTE: This function only attempts to transfer _transferable_ balances. This means that
+     * any held, frozen, or minimum balance (when `keep_alive` is `true`), will not be
+     * transferred by this function. To ensure that this function results in a killed account,
+     * you might need to prepare the account by removing any reference counters, storage
+     * deposits, etc...
+     *
+     * The dispatch origin of this call must be Signed.
+     *
+     * - `id`: The identifier of the asset for the account holding a deposit.
+     * - `dest`: The recipient of the transfer.
+     * - `keep_alive`: A boolean to determine if the `transfer_all` operation should send all
+     * of the funds the asset account has, causing the sender asset account to be killed
+     * (false), or transfer everything except at least the minimum balance, which will
+     * guarantee to keep the sender asset account alive (true).
+     */
+    "transfer_all": Anonymize<Id1e31ij0c35fv>;
+    /**
+     * Sets the trusted reserve information of an asset.
+     *
+     * Origin must be the Owner of the asset `id`. The origin must conform to the configured
+     * `CreateOrigin` or be the signed `owner` configured during asset creation.
+     *
+     * - `id`: The identifier of the asset.
+     * - `reserves`: The full list of trusted reserves information.
+     *
+     * Emits `AssetMinBalanceChanged` event when successful.
+     */
+    "set_reserves": Anonymize<Ibm7u0qulpnrs9>;
+}>;
+export type Ibm7u0qulpnrs9 = {
+    "id": Anonymize<If9iqq7i64mur8>;
+    "reserves": Anonymize<I35l6p7kq19mr0>;
+};
+export type Ic66p0e9lrjddl = AnonymousEnum<{
+    /**
+     * Allow to clean usage associated with an entity when it is zero or when there is no
+     * longer any allowance for the origin.
+     */
+    "clean_usage": Anonymize<Ido6vc09vm92is>;
+}>;
+export type I8mjih1eb4ekbi = AnonymousEnum<{
+    /**
+     * Creates an empty liquidity pool and an associated new `lp_token` asset
+     * (the id of which is returned in the `Event::PoolCreated` event).
+     *
+     * Once a pool is created, someone may [`Pallet::add_liquidity`] to it.
+     */
+    "create_pool": Anonymize<I3ip09dj7i1e8n>;
+    /**
+     * Provide liquidity into the pool of `asset1` and `asset2`.
+     * NOTE: an optimal amount of asset1 and asset2 will be calculated and
+     * might be different than the provided `amount1_desired`/`amount2_desired`
+     * thus you should provide the min amount you're happy to provide.
+     * Params `amount1_min`/`amount2_min` represent that.
+     * `mint_to` will be sent the liquidity tokens that represent this share of the pool.
+     *
+     * NOTE: when encountering an incorrect exchange rate and non-withdrawable pool liquidity,
+     * batch an atomic call with [`Pallet::add_liquidity`] and
+     * [`Pallet::swap_exact_tokens_for_tokens`] or [`Pallet::swap_tokens_for_exact_tokens`]
+     * calls to render the liquidity withdrawable and rectify the exchange rate.
+     *
+     * Once liquidity is added, someone may successfully call
+     * [`Pallet::swap_exact_tokens_for_tokens`].
+     */
+    "add_liquidity": Anonymize<Ide34bfv94bvut>;
+    /**
+     * Allows you to remove liquidity by providing the `lp_token_burn` tokens that will be
+     * burned in the process. With the usage of `amount1_min_receive`/`amount2_min_receive`
+     * it's possible to control the min amount of returned tokens you're happy with.
+     */
+    "remove_liquidity": Anonymize<I6c7mabde89bp>;
+    /**
+     * Swap the exact amount of `asset1` into `asset2`.
+     * `amount_out_min` param allows you to specify the min amount of the `asset2`
+     * you're happy to receive.
+     *
+     * [`AssetConversionApi::quote_price_exact_tokens_for_tokens`] runtime call can be called
+     * for a quote.
+     */
+    "swap_exact_tokens_for_tokens": Anonymize<I9sbpodgd8ilku>;
+    /**
+     * Swap any amount of `asset1` to get the exact amount of `asset2`.
+     * `amount_in_max` param allows to specify the max amount of the `asset1`
+     * you're happy to provide.
+     *
+     * [`AssetConversionApi::quote_price_tokens_for_exact_tokens`] runtime call can be called
+     * for a quote.
+     */
+    "swap_tokens_for_exact_tokens": Anonymize<Ialnqi1f4kpb>;
+    /**
+     * Touch an existing pool to fulfill prerequisites before providing liquidity, such as
+     * ensuring that the pool's accounts are in place. It is typically useful when a pool
+     * creator removes the pool's accounts and does not provide a liquidity. This action may
+     * involve holding assets from the caller as a deposit for creating the pool's accounts.
+     *
+     * The origin must be Signed.
+     *
+     * - `asset1`: The asset ID of an existing pool with a pair (asset1, asset2).
+     * - `asset2`: The asset ID of an existing pool with a pair (asset1, asset2).
+     *
+     * Emits `Touched` event when successful.
+     */
+    "touch": Anonymize<I3ip09dj7i1e8n>;
+    /**
+     * Like [`Pallet::create_pool`], but sets an initial per-pool swap `fee` overriding the
+     * global [`Config::LPFee`].
+     *
+     * Requires [`Config::AdminOrigin`]. `creator` pays the pool setup fee and deposits.
+     * `fee` must not exceed [`Config::MaxSwapFee`].
+     *
+     * Emits both [`Event::PoolCreated`] and [`Event::PoolFeeSet`] on success.
+     */
+    "create_pool_with_fee": Anonymize<I99efphkup0k1>;
+    /**
+     * Set the per-pool swap `fee` for an existing pool, overriding the global
+     * [`Config::LPFee`].
+     *
+     * Requires [`Config::AdminOrigin`]. `fee` must not exceed [`Config::MaxSwapFee`].
+     *
+     * Emits [`Event::PoolFeeSet`] on success.
+     */
+    "set_pool_fee": Anonymize<I2hobtgm9calao>;
+}>;
+export type I99efphkup0k1 = {
+    "creator": SS58String;
+    "asset1": Anonymize<If9iqq7i64mur8>;
+    "asset2": Anonymize<If9iqq7i64mur8>;
+    "fee": number;
+};
+export type I3ae50v4euhqtc = AnonymousEnum<{
+    /**
+     * Sets the session key(s) of the function caller to `keys`.
+     *
+     * Allows an account to set its session key prior to becoming a validator.
+     * This doesn't take effect until the next session.
+     *
+     * - `origin`: The dispatch origin of this function must be signed.
+     * - `keys`: The new session keys to set. These are the public keys of all sessions keys
+     * setup in the runtime.
+     * - `proof`: The proof that `origin` has access to the private keys of `keys`. See
+     * [`impl_opaque_keys`](sp_runtime::impl_opaque_keys) for more information about the
+     * proof format.
+     */
+    "set_keys": Anonymize<Ic63o97bh1lvro>;
+    /**
+     * Removes any session key(s) of the function caller.
+     *
+     * This doesn't take effect until the next session.
+     *
+     * The dispatch origin of this function must be Signed and the account must be either be
+     * convertible to a validator ID using the chain's typical addressing system (this usually
+     * means being a controller account) or directly convertible into a validator ID (which
+     * usually means being a stash account).
+     */
+    "purge_keys": undefined;
+}>;
+export type Ic63o97bh1lvro = {
+    "keys": Anonymize<Id5euearrustgp>;
+    "proof": Uint8Array;
+};
+export type Ianhodvtqkfst2 = AnonymousEnum<{
+    /**
+     * Store the validator set of `era`.
+     */
+    "set_validators": Anonymize<Iajos9qgrld4kq>;
+    /**
+     * Set the maximum number of validators returned as collators.
+     *
+     * With a stored set, the change forces two rotations and the first draws
+     * [`DrawnCollators`] again, so the drawn validators can change.
+     */
+    "set_max_collators": Anonymize<I1va6ni5gna2c0>;
+    /**
+     * Set the number of blocks between two reports of the authored blocks.
+     *
+     * The next report is made at the next multiple of `period`.
+     */
+    "set_report_period": Anonymize<I7ts20td7b1pmf>;
+    /**
+     * Set the expected time from the arrival of a validator set to the end of its era, in
+     * milliseconds.
+     *
+     * It applies to the stored set too, whose arrival time is kept.
+     */
+    "set_expected_era_duration": Anonymize<I1i6t85s8phv1c>;
+    /**
+     * Set the time before the expected end of an era at which the counts are reported, in
+     * milliseconds.
+     *
+     * It applies to the stored set too, whose arrival time is kept.
+     */
+    "set_report_margin": Anonymize<Iafqlkh2lsreic>;
+}>;
+export type Ia54vg76nnc7dc = AnonymousEnum<{
+    /**
+     * Send a batch of dispatch calls.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatched without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     *
+     * This will return `Ok` in all circumstances. To determine the success of the batch, an
+     * event is deposited. If a call failed and the batch was interrupted, then the
+     * `BatchInterrupted` event is deposited, along with the number of successful calls made
+     * and the error of the failed call. If all were successful, then the `BatchCompleted`
+     * event is deposited.
+     */
+    "batch": Anonymize<I28a30f99gm5s6>;
+    /**
+     * Send a call through an indexed pseudonym of the sender.
+     *
+     * Filter from origin are passed along. The call will be dispatched with an origin which
+     * use the same filter as the origin of this call.
+     *
+     * NOTE: If you need to ensure that any account-based filtering is not honored (i.e.
+     * because you expect `proxy` to have been used prior in the call stack and you do not want
+     * the call restrictions to apply to any sub-accounts), then use `as_multi_threshold_1`
+     * in the Multisig pallet instead.
+     *
+     * NOTE: Prior to version *12, this was called `as_limited_sub`.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     */
+    "as_derivative": Anonymize<I8u871h3ll71h8>;
+    /**
+     * Send a batch of dispatch calls and atomically execute them.
+     * The whole transaction will rollback and fail if any of the calls failed.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatched without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     */
+    "batch_all": Anonymize<I28a30f99gm5s6>;
+    /**
+     * Dispatches a function call with a provided origin.
+     *
+     * The dispatch origin for this call must be _Root_.
+     *
+     * ## Complexity
+     * - O(1).
+     */
+    "dispatch_as": Anonymize<I9ltjre1dolngf>;
+    /**
+     * Send a batch of dispatch calls.
+     * Unlike `batch`, it allows errors and won't interrupt.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatch without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     */
+    "force_batch": Anonymize<I28a30f99gm5s6>;
+    /**
+     * Dispatch a function call with a specified weight.
+     *
+     * This function does not check the weight of the call, and instead allows the
+     * Root origin to specify the weight of the call.
+     *
+     * The dispatch origin for this call must be _Root_.
+     *
+     * The call is always of the `Operational` class. Its weight is the given `weight`, so
+     * weighing it never weighs the inner `call`: anyone can submit this call, and weighing a
+     * large inner call would be work that the given `weight` does not pay for.
+     */
+    "with_weight": Anonymize<Ib4to7d3u0cai0>;
+    /**
+     * Dispatch a fallback call in the event the main call fails to execute.
+     * May be called from any origin except `None`.
+     *
+     * This function first attempts to dispatch the `main` call.
+     * If the `main` call fails, the `fallback` is attemted.
+     * if the fallback is successfully dispatched, the weights of both calls
+     * are accumulated and an event containing the main call error is deposited.
+     *
+     * In the event of a fallback failure the whole call fails
+     * with the weights returned.
+     *
+     * - `main`: The main call to be dispatched. This is the primary action to execute.
+     * - `fallback`: The fallback call to be dispatched in case the `main` call fails.
+     *
+     * ## Dispatch Logic
+     * - If the origin is `root`, both the main and fallback calls are executed without
+     * applying any origin filters.
+     * - If the origin is not `root`, the origin filter is applied to both the `main` and
+     * `fallback` calls.
+     *
+     * ## Use Case
+     * - Some use cases might involve submitting a `batch` type call in either main, fallback
+     * or both.
+     */
+    "if_else": Anonymize<I5cnrtm44231dp>;
+    /**
+     * Dispatches a function call with a provided origin.
+     *
+     * Almost the same as [`Pallet::dispatch_as`] but forwards any error of the inner call.
+     *
+     * The dispatch origin for this call must be _Root_.
+     */
+    "dispatch_as_fallible": Anonymize<I9ltjre1dolngf>;
+}>;
+export type I28a30f99gm5s6 = {
+    "calls": Array<TxCallData>;
+};
+export type I8u871h3ll71h8 = {
+    "index": number;
+    "call": TxCallData;
+};
+export type I9ltjre1dolngf = {
+    "as_origin": Anonymize<Iepngt5re9r94g>;
+    "call": TxCallData;
+};
+export type Iepngt5re9r94g = AnonymousEnum<{
+    "system": Anonymize<I9gqitj4t615g3>;
+    "PolkadotXcm": Anonymize<Icvilmd7qu30i4>;
+    "CumulusXcm": Anonymize<I3in0d0lb61qi8>;
+    "People": Anonymize<I73acfocrqvdej>;
+    "PeopleLite": Anonymize<I7pjtuof4h7kgd>;
+    "Resources": Enum<{
+        "NotificationAlias": SizedHex<32>;
+        "StmtStoreAlias": SizedHex<32>;
+        "LongTermStorageClaim": Anonymize<I2ug86gkqdgd3g>;
+        "StmtStoreHolder": SizedHex<32>;
+    }>;
+    "Members": Anonymize<Ic0vcjltseu2do>;
+    "Coinage": Anonymize<I5j82njrijbehc>;
+}>;
+export type Ib4to7d3u0cai0 = {
+    "call": TxCallData;
+    "weight": Anonymize<I4q39t5hn830vp>;
+};
+export type I5cnrtm44231dp = {
+    "main": TxCallData;
+    "fallback": TxCallData;
+};
+export type I79qn4frjaj0co = AnonymousEnum<{
+    /**
+     * Immediately dispatch a multi-signature call using a single approval from the caller.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * - `other_signatories`: The accounts (other than the sender) who are part of the
+     * multi-signature, but do not participate in the approval process.
+     * - `call`: The call to be executed.
+     *
+     * Result is equivalent to the dispatched result.
+     *
+     * Weight: the weight charged before dispatch assumes the longest call a block can hold,
+     * so computing it never encodes `call`. The weight actually used is reported with the
+     * real length of `call`, so the difference is refunded.
+     *
+     * ## Complexity
+     * O(Z + C) where Z is the length of the call and C its execution weight.
+     */
+    "as_multi_threshold_1": Anonymize<I6quqmppbrj7fs>;
+    /**
+     * Register approval for a dispatch to be made from a deterministic composite account if
+     * approved by a total of `threshold - 1` of `other_signatories`.
+     *
+     * **If the approval threshold is met (including the sender's approval), this will
+     * immediately execute the call.** This is the only way to execute a multisig call -
+     * `approve_as_multi` will never trigger execution.
+     *
+     * Payment: `DepositBase` will be reserved if this is the first approval, plus
+     * `threshold` times `DepositFactor`. It is returned once this dispatch happens or
+     * is cancelled.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * - `threshold`: The total number of approvals for this dispatch before it is executed.
+     * - `other_signatories`: The accounts (other than the sender) who can approve this
+     * dispatch. May not be empty.
+     * - `maybe_timepoint`: If this is the first approval, then this must be `None`. If it is
+     * not the first approval, then it must be `Some`, with the timepoint (block number and
+     * transaction index) of the first approval transaction.
+     * - `call`: The call to be executed.
+     *
+     * NOTE: For intermediate approvals (not the final approval), you should generally use
+     * `approve_as_multi` instead, since it only requires a hash of the call and is more
+     * efficient.
+     *
+     * Result is equivalent to the dispatched result if `threshold` is exactly `1`. Otherwise
+     * on success, result is `Ok` and the result from the interior call, if it was executed,
+     * may be found in the deposited `MultisigExecuted` event.
+     *
+     * Weight: the weight charged before dispatch assumes the longest call a block can hold,
+     * so computing it never encodes `call`. The weight actually used is reported with the
+     * real length of `call`, so the difference is refunded.
+     *
+     * ## Complexity
+     * - `O(S + Z + Call)`.
+     * - Up to one balance-reserve or unreserve operation.
+     * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+     * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+     * - One call encode & hash, both of complexity `O(Z)` where `Z` is tx-len.
+     * - One encode & hash, both of complexity `O(S)`.
+     * - Up to one binary search and insert (`O(logS + S)`).
+     * - I/O: 1 read `O(S)`, up to 1 mutate `O(S)`. Up to one remove.
+     * - One event.
+     * - The weight of the `call`.
+     * - Storage: inserts one item, value size bounded by `MaxSignatories`, with a deposit
+     * taken for its lifetime of `DepositBase + threshold * DepositFactor`.
+     */
+    "as_multi": Anonymize<Ia0b2lqus23idf>;
+    /**
+     * Register approval for a dispatch to be made from a deterministic composite account if
+     * approved by a total of `threshold - 1` of `other_signatories`.
+     *
+     * **This function will NEVER execute the call, even if the approval threshold is
+     * reached.** It only registers approval. To actually execute the call, `as_multi` must
+     * be called with the full call data by any of the signatories.
+     *
+     * This function is more efficient than `as_multi` for intermediate approvals since it
+     * only requires the call hash, not the full call data.
+     *
+     * Payment: `DepositBase` will be reserved if this is the first approval, plus
+     * `threshold` times `DepositFactor`. It is returned once this dispatch happens or
+     * is cancelled.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * - `threshold`: The total number of approvals for this dispatch before it is executed.
+     * - `other_signatories`: The accounts (other than the sender) who can approve this
+     * dispatch. May not be empty.
+     * - `maybe_timepoint`: If this is the first approval, then this must be `None`. If it is
+     * not the first approval, then it must be `Some`, with the timepoint (block number and
+     * transaction index) of the first approval transaction.
+     * - `call_hash`: The hash of the call to be executed.
+     *
+     * NOTE: To execute the call after approvals are gathered, any signatory must call
+     * `as_multi` with the full call data. This function cannot execute the call.
+     *
+     * ## Complexity
+     * - `O(S)`.
+     * - Up to one balance-reserve or unreserve operation.
+     * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+     * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+     * - One encode & hash, both of complexity `O(S)`.
+     * - Up to one binary search and insert (`O(logS + S)`).
+     * - I/O: 1 read `O(S)`, up to 1 mutate `O(S)`. Up to one remove.
+     * - One event.
+     * - Storage: inserts one item, value size bounded by `MaxSignatories`, with a deposit
+     * taken for its lifetime of `DepositBase + threshold * DepositFactor`.
+     */
+    "approve_as_multi": Anonymize<Ideaemvoneh309>;
+    /**
+     * Cancel a pre-existing, on-going multisig transaction. Any deposit reserved previously
+     * for this operation will be unreserved on success.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * - `threshold`: The total number of approvals for this dispatch before it is executed.
+     * - `other_signatories`: The accounts (other than the sender) who can approve this
+     * dispatch. May not be empty.
+     * - `timepoint`: The timepoint (block number and transaction index) of the first approval
+     * transaction for this dispatch.
+     * - `call_hash`: The hash of the call to be executed.
+     *
+     * ## Complexity
+     * - `O(S)`.
+     * - Up to one balance-reserve or unreserve operation.
+     * - One passthrough operation, one insert, both `O(S)` where `S` is the number of
+     * signatories. `S` is capped by `MaxSignatories`, with weight being proportional.
+     * - One encode & hash, both of complexity `O(S)`.
+     * - One event.
+     * - I/O: 1 read `O(S)`, one remove.
+     * - Storage: removes one item.
+     */
+    "cancel_as_multi": Anonymize<I3d9o9d7epp66v>;
+    /**
+     * Poke the deposit reserved for an existing multisig operation.
+     *
+     * The dispatch origin for this call must be _Signed_ and must be the original depositor of
+     * the multisig operation.
+     *
+     * The transaction fee is waived if the deposit amount has changed.
+     *
+     * - `threshold`: The total number of approvals needed for this multisig.
+     * - `other_signatories`: The accounts (other than the sender) who are part of the
+     * multisig.
+     * - `call_hash`: The hash of the call this deposit is reserved for.
+     *
+     * Emits `DepositPoked` if successful.
+     */
+    "poke_deposit": Anonymize<I6lqh1vgb4mcja>;
+}>;
+export type I6quqmppbrj7fs = {
+    "other_signatories": Anonymize<Ia2lhg7l2hilo3>;
+    "call": TxCallData;
+};
+export type Ia0b2lqus23idf = {
+    "threshold": number;
+    "other_signatories": Anonymize<Ia2lhg7l2hilo3>;
+    "maybe_timepoint"?: Anonymize<I95jfd8j5cr5eh>;
+    "call": TxCallData;
+    "max_weight": Anonymize<I4q39t5hn830vp>;
+};
+export type Iakvqu7ng6ot7m = AnonymousEnum<{
+    /**
+     * Dispatch the given `call` from an account that the sender is authorised for through
+     * `add_proxy`.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `real`: The account that the proxy will make a call on behalf of.
+     * - `force_proxy_type`: Specify the exact proxy type to be used and checked for this call.
+     * - `call`: The call to be made by the `real` account.
+     */
+    "proxy": Anonymize<Ifhqus5qsmm0i4>;
+    /**
+     * Register a proxy account for the sender that is able to make calls on its behalf.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `proxy`: The account that the `caller` would like to make a proxy.
+     * - `proxy_type`: The permissions allowed for this proxy account.
+     * - `delay`: The announcement period required of the initial proxy. Will generally be
+     * zero.
+     */
+    "add_proxy": Anonymize<I6hk7temg1mga7>;
+    /**
+     * Unregister a proxy account for the sender.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `proxy`: The account that the `caller` would like to remove as a proxy.
+     * - `proxy_type`: The permissions currently enabled for the removed proxy account.
+     */
+    "remove_proxy": Anonymize<I6hk7temg1mga7>;
+    /**
+     * Unregister all proxy accounts for the sender.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * WARNING: This may be called on accounts created by `create_pure`, however if done, then
+     * the unreserved fees will be inaccessible. **All access to this account will be lost.**
+     */
+    "remove_proxies": undefined;
+    /**
+     * Spawn a fresh new account that is guaranteed to be otherwise inaccessible, and
+     * initialize it with a proxy of `proxy_type` for `origin` sender.
+     *
+     * Requires a `Signed` origin.
+     *
+     * - `proxy_type`: The type of the proxy that the sender will be registered as over the
+     * new account. This will almost always be the most permissive `ProxyType` possible to
+     * allow for maximum flexibility.
+     * - `index`: A disambiguation index, in case this is called multiple times in the same
+     * transaction (e.g. with `utility::batch`). Unless you're using `batch` you probably just
+     * want to use `0`.
+     * - `delay`: The announcement period required of the initial proxy. Will generally be
+     * zero.
+     *
+     * Fails with `Duplicate` if this has already been called in this transaction, from the
+     * same sender, with the same parameters.
+     *
+     * Fails if there are insufficient funds to pay for deposit.
+     */
+    "create_pure": Anonymize<I2lbmfajhc5gdu>;
+    /**
+     * Removes a previously spawned pure proxy.
+     *
+     * WARNING: **All access to this account will be lost.** Any funds held in it will be
+     * inaccessible.
+     *
+     * Requires a `Signed` origin, and the sender account must have been created by a call to
+     * `create_pure` with corresponding parameters.
+     *
+     * - `spawner`: The account that originally called `create_pure` to create this account.
+     * - `index`: The disambiguation index originally passed to `create_pure`. Probably `0`.
+     * - `proxy_type`: The proxy type originally passed to `create_pure`.
+     * - `height`: The height of the chain when the call to `create_pure` was processed.
+     * - `ext_index`: The extrinsic index in which the call to `create_pure` was processed.
+     *
+     * Fails with `NoPermission` in case the caller is not a previously created pure
+     * account whose `create_pure` call has corresponding parameters.
+     */
+    "kill_pure": Anonymize<I2siheq6f2djrd>;
+    /**
+     * Publish the hash of a proxy-call that will be made in the future.
+     *
+     * This must be called some number of blocks before the corresponding `proxy` is attempted
+     * if the delay associated with the proxy relationship is greater than zero.
+     *
+     * No more than `MaxPending` announcements may be made at any one time.
+     *
+     * This will take a deposit of `AnnouncementDepositFactor` as well as
+     * `AnnouncementDepositBase` if there are no other pending announcements.
+     *
+     * The dispatch origin for this call must be _Signed_ and a proxy of `real`.
+     *
+     * Parameters:
+     * - `real`: The account that the proxy will make a call on behalf of.
+     * - `call_hash`: The hash of the call to be made by the `real` account.
+     */
+    "announce": Anonymize<I2eb501t8s6hsq>;
+    /**
+     * Remove a given announcement.
+     *
+     * May be called by a proxy account to remove a call they previously announced and return
+     * the deposit.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `real`: The account that the proxy will make a call on behalf of.
+     * - `call_hash`: The hash of the call to be made by the `real` account.
+     */
+    "remove_announcement": Anonymize<I2eb501t8s6hsq>;
+    /**
+     * Remove the given announcement of a delegate.
+     *
+     * May be called by a target (proxied) account to remove a call that one of their delegates
+     * (`delegate`) has announced they want to execute. The deposit is returned.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `delegate`: The account that previously announced the call.
+     * - `call_hash`: The hash of the call to be made.
+     */
+    "reject_announcement": Anonymize<Ianmuoljk2sk1u>;
+    /**
+     * Dispatch the given `call` from an account that the sender is authorized for through
+     * `add_proxy`.
+     *
+     * Removes any corresponding announcement(s).
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * Parameters:
+     * - `real`: The account that the proxy will make a call on behalf of.
+     * - `force_proxy_type`: Specify the exact proxy type to be used and checked for this call.
+     * - `call`: The call to be made by the `real` account.
+     */
+    "proxy_announced": Anonymize<I7mijjdm51q9m3>;
+    /**
+     * Poke / Adjust deposits made for proxies and announcements based on current values.
+     * This can be used by accounts to possibly lower their locked amount.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * The transaction fee is waived if the deposit amount has changed.
+     *
+     * Emits `DepositPoked` if successful.
+     */
+    "poke_deposit": undefined;
+}>;
+export type Ifhqus5qsmm0i4 = {
+    "real": MultiAddress;
+    "force_proxy_type"?: Anonymize<Icdvjlkfnoshag>;
+    "call": TxCallData;
+};
+export type I7mijjdm51q9m3 = {
+    "delegate": MultiAddress;
+    "real": MultiAddress;
+    "force_proxy_type"?: Anonymize<Icdvjlkfnoshag>;
+    "call": TxCallData;
+};
+export type Iqlbpc64e8vo4 = AnonymousEnum<{
+    /**
+     * Add a registrar to the system.
+     *
+     * The dispatch origin for this call must be `T::RegistrarOrigin`.
+     *
+     * - `account`: the account of the registrar.
+     *
+     * Emits `RegistrarAdded` if successful.
+     */
+    "add_registrar": Anonymize<Ic6cqd9g0t65v0>;
+    /**
+     * Remove a registrar from the system.
+     *
+     * The dispatch origin for this call must be `T::RegistrarOrigin`.
+     *
+     * The registrar's slot is tombstoned (set to `None`) rather than removed, so that the
+     * `RegistrarIndex` of every other registrar — and any judgements already recorded against
+     * them — stays stable. The freed index is not reused by `add_registrar`, so each removal
+     * permanently consumes one slot against `MaxRegistrars` (reusing the slot would let a new
+     * registrar inherit an index that historical judgements still reference).
+     *
+     * Deposits reserved by pending `request_judgement` calls against this registrar are
+     * **not** returned; once the registrar is removed `provide_judgement` can no longer
+     * release them, so affected users should reclaim their funds manually with
+     * `cancel_request`.
+     *
+     * - `index`: the index of the registrar to remove.
+     *
+     * Emits `RegistrarRemoved` if successful.
+     */
+    "remove_registrar": Anonymize<I666bl2fqjkejo>;
+    /**
+     * Set an account's identity information and reserve the appropriate deposit.
+     *
+     * If the account already has identity information, the deposit is taken as part payment
+     * for the new deposit.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     *
+     * - `info`: The identity information.
+     *
+     * Emits `IdentitySet` if successful.
+     */
+    "set_identity": Anonymize<I5sv83ib1q5mod>;
+    /**
+     * Set the sub-accounts of the sender.
+     *
+     * Payment: Any aggregate balance reserved by previous `set_subs` calls will be returned
+     * and an amount `SubAccountDeposit` will be reserved for each item in `subs`.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * identity.
+     *
+     * - `subs`: The identity's (new) sub-accounts.
+     */
+    "set_subs": Anonymize<Ia9mkdf6l44shb>;
+    /**
+     * Clear an account's identity info and all sub-accounts and return all deposits.
+     *
+     * Payment: All reserved balances on the account are returned.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * identity.
+     *
+     * Emits `IdentityCleared` if successful.
+     */
+    "clear_identity": undefined;
+    /**
+     * Request a judgement from a registrar.
+     *
+     * Payment: At most `max_fee` will be reserved for payment to the registrar if judgement
+     * given.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a
+     * registered identity.
+     *
+     * - `reg_index`: The index of the registrar whose judgement is requested.
+     * - `max_fee`: The maximum fee that may be paid. This should just be auto-populated as:
+     *
+     * ```nocompile
+     * Registrars::<T>::get().get(reg_index).unwrap().fee
+     * ```
+     *
+     * Emits `JudgementRequested` if successful.
+     */
+    "request_judgement": Anonymize<I9l2s4klu0831o>;
+    /**
+     * Cancel a previous request.
+     *
+     * Payment: A previously reserved deposit is returned on success.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a
+     * registered identity.
+     *
+     * - `reg_index`: The index of the registrar whose judgement is no longer requested.
+     *
+     * Emits `JudgementUnrequested` if successful.
+     */
+    "cancel_request": Anonymize<I2ctrt5nqb8o7c>;
+    /**
+     * Set the fee required for a judgement to be requested from a registrar.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must be the account
+     * of the registrar whose index is `index`.
+     *
+     * - `index`: the index of the registrar whose fee is to be set.
+     * - `fee`: the new fee.
+     */
+    "set_fee": Anonymize<I711qahikocb1c>;
+    /**
+     * Change the account associated with a registrar.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must be the account
+     * of the registrar whose index is `index`.
+     *
+     * - `index`: the index of the registrar whose fee is to be set.
+     * - `new`: the new account ID.
+     */
+    "set_account_id": Anonymize<I6o1er683vod1j>;
+    /**
+     * Set the field information for a registrar.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must be the account
+     * of the registrar whose index is `index`.
+     *
+     * - `index`: the index of the registrar whose fee is to be set.
+     * - `fields`: the fields that the registrar concerns themselves with.
+     */
+    "set_fields": Anonymize<Id6gojh30v9ib2>;
+    /**
+     * Provide a judgement for an account's identity.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must be the account
+     * of the registrar whose index is `reg_index`.
+     *
+     * - `reg_index`: the index of the registrar whose judgement is being made.
+     * - `target`: the account whose identity the judgement is upon. This must be an account
+     * with a registered identity.
+     * - `judgement`: the judgement of the registrar of index `reg_index` about `target`.
+     * - `identity`: The hash of the [`IdentityInformationProvider`] for that the judgement is
+     * provided.
+     *
+     * Note: Judgements do not apply to a username.
+     *
+     * Emits `JudgementGiven` if successful.
+     */
+    "provide_judgement": Anonymize<Ide1bahhh47lj9>;
+    /**
+     * Remove an account's identity and sub-account information and slash the deposits.
+     *
+     * Payment: Reserved balances from `set_subs` and `set_identity` are slashed and handled by
+     * `Slash`. Verification request deposits are not returned; they should be cancelled
+     * manually using `cancel_request`.
+     *
+     * The dispatch origin for this call must match `T::ForceOrigin`.
+     *
+     * - `target`: the account whose identity the judgement is upon. This must be an account
+     * with a registered identity.
+     *
+     * Emits `IdentityKilled` if successful.
+     */
+    "kill_identity": Anonymize<Id9uqtigc0il3v>;
+    /**
+     * Add the given account to the sender's subs.
+     *
+     * Payment: Balance reserved by a previous `set_subs` call for one sub will be repatriated
+     * to the sender.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * sub identity of `sub`.
+     */
+    "add_sub": Anonymize<Ic68lsi7chpv5k>;
+    /**
+     * Alter the associated name of the given sub-account.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * sub identity of `sub`.
+     */
+    "rename_sub": Anonymize<Ic68lsi7chpv5k>;
+    /**
+     * Remove the given account from the sender's subs.
+     *
+     * Payment: Balance reserved by a previous `set_subs` call for one sub will be repatriated
+     * to the sender.
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * sub identity of `sub`.
+     */
+    "remove_sub": Anonymize<Iek0boln8pgnko>;
+    /**
+     * Remove the sender as a sub-account.
+     *
+     * Payment: Balance reserved by a previous `set_subs` call for one sub will be repatriated
+     * to the sender (*not* the original depositor).
+     *
+     * The dispatch origin for this call must be _Signed_ and the sender must have a registered
+     * super-identity.
+     *
+     * NOTE: This should not normally be used, but is provided in the case that the non-
+     * controller of an account is maliciously registered as a sub-account.
+     */
+    "quit_sub": undefined;
+    /**
+     * Add an `AccountId` with permission to grant usernames with a given `suffix` appended.
+     *
+     * The authority can grant up to `allocation` usernames. To top up the allocation or
+     * change the account used to grant usernames, this call can be used with the updated
+     * parameters to overwrite the existing configuration.
+     */
+    "add_username_authority": Anonymize<I452bkd71b385t>;
+    /**
+     * Remove `authority` from the username authorities.
+     */
+    "remove_username_authority": Anonymize<Ie83f0p0ke1f4u>;
+    /**
+     * Set the username for `who`. Must be called by a username authority.
+     *
+     * If `use_allocation` is set, the authority must have a username allocation available to
+     * spend. Otherwise, the authority will need to put up a deposit for registering the
+     * username.
+     *
+     * Users can either pre-sign their usernames or
+     * accept them later.
+     *
+     * Usernames must:
+     * - Only contain lowercase ASCII characters or digits.
+     * - When combined with the suffix of the issuing authority be _less than_ the
+     * `MaxUsernameLength`.
+     */
+    "set_username_for": Anonymize<Ib9nmpn9ru9aeh>;
+    /**
+     * Accept a given username that an `authority` granted. The call must include the full
+     * username, as in `username.suffix`.
+     */
+    "accept_username": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * Remove an expired username approval. The username was approved by an authority but never
+     * accepted by the user and must now be beyond its expiration. The call must include the
+     * full username, as in `username.suffix`.
+     */
+    "remove_expired_approval": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * Set a given username as the primary. The username should include the suffix.
+     */
+    "set_primary_username": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * Start the process of removing a username by placing it in the unbinding usernames map.
+     * Once the grace period has passed, the username can be deleted by calling
+     * [remove_username](crate::Call::remove_username).
+     */
+    "unbind_username": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * Permanently delete a username which has been unbinding for longer than the grace period.
+     * Caller is refunded the fee if the username expired and the removal was successful.
+     */
+    "remove_username": Anonymize<Ie5l999tf7t2te>;
+    /**
+     * Call with [ForceOrigin](crate::Config::ForceOrigin) privileges which deletes a username
+     * and slashes any deposit associated with it.
+     */
+    "kill_username": Anonymize<Ie5l999tf7t2te>;
+}>;
+export type Ibonoioaoe1gho = AnonymousEnum<{
+    /**
+     * Dispatch a call under an alias using the `account <-> alias` mapping.
+     *
+     * This is a call version of the transaction extension `AsPersonalAliasWithAccount`.
+     * It is recommended to use the transaction extension instead when suitable.
+     */
+    "under_alias": Anonymize<I7aunbq5jr4me8>;
+    /**
+     * This transaction is refunded if successful and no alias was previously set.
+     *
+     * The call is valid from `call_valid_at` until
+     * `call_valid_at + account_setup_time_tolerance`.
+     * `account_setup_time_tolerance` is a constant available in the metadata.
+     *
+     * This call is authorized through the `AsPersonalAliasWithProof` variant of the `AsPerson`
+     * transaction extension, which provides no nonce-based replay protection. Replay is only
+     * prevented for as long as the alias still points at the account this call sets. As soon
+     * as the alias is pointed at a different account (by another `set_alias_account`), this
+     * call becomes replayable again until its validity period elapses. Consequently, if 2
+     * such transactions setting 2 different accounts have overlapping validity periods, they
+     * can be replayed against each other indefinitely for the duration of the overlap. To
+     * avoid this, the caller must not have 2 such transactions alive (within their validity
+     * period) at the same time.
+     *
+     * Parameters:
+     * - `account`: The account to set the alias for.
+     * - `call_valid_at`: The block number when the call becomes valid.
+     */
+    "set_alias_account": Anonymize<I6viutd279aov3>;
+    /**
+     * Remove the mapping from a particular alias to its registered account.
+     */
+    "unset_alias_account": undefined;
+    /**
+     * Recognize a set of people without any additional checks.
+     *
+     * The people are identified by the provided list of keys and will each be assigned, in
+     * order, the next available personal ID.
+     */
+    "force_recognize_personhood": Anonymize<I6tuqjmsr5ahcq>;
+    /**
+     * Set a personal id account.
+     *
+     * The account can then be used to sign transactions on behalf of the personal id, and
+     * provide replay protection with the nonce.
+     *
+     * This transaction is refunded if successful and no account was previously set for the
+     * personal id.
+     *
+     * The call is valid from `call_valid_at` until
+     * `call_valid_at + account_setup_time_tolerance`.
+     * `account_setup_time_tolerance` is a constant available in the metadata.
+     *
+     * Parameters:
+     * - `account`: The account to set the alias for.
+     * - `call_valid_at`: The block number when the call becomes valid.
+     */
+    "set_personal_id_account": Anonymize<I6viutd279aov3>;
+    /**
+     * Unset the personal id account.
+     */
+    "unset_personal_id_account": undefined;
+    /**
+     * Create the people collection.
+     *
+     * This call is valid only if the collection doesn't exist yet. Once created,
+     * this call cannot be executed again.
+     *
+     * The collection is created with a fixed configuration:
+     * - Owner: Configured via `CollectionOwner` type
+     * - Onboarding size: `PEOPLE_ONBOARDING_SIZE` (10)
+     * - Mode: `Flexible`
+     * - Ring size: `R2e9`
+     */
+    "create_people_collection": undefined;
+    /**
+     * Remove stale alias <-> account mappings.
+     *
+     * A mapping is stale when:
+     * - its context has been removed from [`Config::AccountContexts`] (governance
+     * reconfiguration, ended airdrop etc.), or
+     * - its ring has been deleted.
+     *
+     * Revision mismatches do not render an alias stale. The user can continue
+     * transacting via `AsPersonalAliasWithAccountRevised` without having to
+     * redo account setup.
+     *
+     * Typically submitted by the OCW, but the dispatch does not trust
+     * the caller. Each alias is re-validated via
+     * `Self::ensure_alias_is_stale`; those that are not stale are
+     * skipped.
+     *
+     * At most [`MAX_BULK_CLEANUP`] aliases are processed per call.
+     *
+     * The transaction source must be local or in-block. Thus, external
+     * invocations are not permitted.
+     */
+    "clean_up_stale_aliases": Anonymize<I8k2cd3v73pgjh>;
+}>;
+export type I7aunbq5jr4me8 = {
+    "call": TxCallData;
+};
+export type I73bp2voogagim = AnonymousEnum<{
+    /**
+     * Grant some attestation allowance to an account so they can attest people.
+     *
+     * The origin must be `AttestationAllowanceManager`.
+     *
+     * - `account`: The account to grant attestations to.
+     * - `count`: The number of attestations to grant.
+     */
+    "increase_attestation_allowance": Anonymize<Ibl1gaa0rn2c67>;
+    /**
+     * Clear all attestation allowance for an account.
+     *
+     * The origin must be `AttestationAllowanceManager`.
+     *
+     * - `account`: The account to remove all attestations from.
+     */
+    "clear_attestation_allowance": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * Attest an account.
+     *
+     * The origin must be signed by an account and have some attestation allowance left.
+     *
+     * The authority will have to get two signatures from the user:
+     * - one created using their account key attesting to the ownership of the `candidate`
+     * account;
+     * - one created using their ring-vrf key attesting to the ownership of the `ring_vrf_key`
+     * key.
+     *
+     * The registration message concatenates the bytes "pop:people-lite:register using", the
+     * encoded `candidate` account and the encoded `ring_vrf_key`. The ring VRF key signs this
+     * message. The account key signs [`Pallet::account_signing_payload`] of this message.
+     *
+     * On success, this call:
+     * - stores lite registration data in `LitePeople`,
+     * - adds the user's ring VRF key to the lite member collection.
+     *
+     * The lite member collection must already have been created (via the
+     * `migration::CreateLitePeopleCollection` runtime upgrade or
+     * [`Call::create_lite_people_collection`]).
+     *
+     * - `candidate`: The candidate to be recognized as a lite person.
+     * - `candidate_signature`: The candidate's account signature over the registration message
+     * in the personhood signing context. It allows the attester to register the candidate.
+     * - `ring_vrf_key`: The ring VRF key to be associated with the lite person.
+     * - `ring_vrf_key_signature`: The ring VRF signature, provided by the candidate, to allow
+     * the attester to complete the registration process. This also prove the ownership of
+     * the ring VRF key by the candidate.
+     * - consumer_registration: Optional parameter which can contain the necessary information
+     * to forward a consumer registration request to the `LiteConsumerRegistrar` service. If
+     * present, it also contains the user's signature over the payload from
+     * [types::LiteConsumerRegistrationParams::signing_payload] in the personhood signing
+     * context.
+     */
+    "attest": Anonymize<Iddfuva7fle38r>;
+    /**
+     * Register as a lite person by paying the configured native registration fee.
+     *
+     * The origin must be the candidate's signed account. The candidate proves ownership of the
+     * `ring_vrf_key` by signing the same registration message used by [`Self::attest`].
+     *
+     * On success, this call transfers the configured fee to the pallet pot, stores lite
+     * registration data in `LitePeople` and adds the ring VRF key to the lite member
+     * collection. The fee is not refunded.
+     *
+     * Once the number of lite people reaches `PaidRegistrationThreshold`, the call fails with
+     * [`Error::PaidRegistrationLimitReached`] after `PaidRegistrationsPerPeriod` paid
+     * registrations in the current period.
+     *
+     * The lite member collection must already have been created via the
+     * `migration::CreateLitePeopleCollection` runtime upgrade or
+     * [`Call::create_lite_people_collection`].
+     *
+     * - `ring_vrf_key`: The ring VRF key to be associated with the lite person.
+     * - `proof_of_ownership`: The ring VRF signature proving ownership of `ring_vrf_key`.
+     * - `consumer_registration`: Optional parameters to register the candidate as a lite
+     * consumer. The request must contain a signature over the consumer payload in the
+     * personhood signing context, with the signed candidate account in both the account and
+     * verifier positions.
+     */
+    "register_with_fee": Anonymize<I102097l32ch44>;
+    "dispatch_as_signer": Anonymize<I7aunbq5jr4me8>;
+    /**
+     * Set the account associated with a lite alias.
+     *
+     * The call is valid from `valid_at_block` until
+     * `valid_at_block + account_setup_block_tolerance`.
+     *
+     * This call is authorized through the `AsLiteAliasWithProof` variant of the
+     * `PeopleLiteAuth` transaction extension, which provides no nonce-based replay
+     * protection. Replay is only prevented for as long as the alias still points at the
+     * account this call sets. As soon as the alias is pointed at a different account (by
+     * another `set_alias_account`), this call becomes replayable again until its validity
+     * period elapses. Consequently, if 2 such transactions setting 2 different accounts have
+     * overlapping validity periods, they can be replayed against each other indefinitely for
+     * the duration of the overlap. To avoid this, the caller must not have 2 such
+     * transactions alive (within their validity period) at the same time.
+     */
+    "set_alias_account": Anonymize<Iefam38o91ona9>;
+    "unset_alias_account": undefined;
+    /**
+     * Create the lite people collection.
+     *
+     * This call is valid only if the collection doesn't exist yet. Once created,
+     * this call cannot be executed again.
+     *
+     * The collection is created with a fixed configuration:
+     * - Owner: Configured via `CollectionOwner` type
+     * - Onboarding size: `LiteOnboardingSize`
+     * - Mode: `AppendOnly`
+     * - Ring size: `LiteRingExponent`
+     */
+    "create_lite_people_collection": undefined;
+}>;
+export type I4tf80rdidcl90 = AnonymousEnum<{
+    /**
+     * Register a lite person as a consumer.
+     */
+    "register_lite_person": Anonymize<Ifd8dbgpm7srdt>;
+    /**
+     * Register a proven person as a consumer.
+     *
+     * The person must link a previously recognized lite identity, which will be upgraded to a
+     * full person consumer. In order to prove they hold the lite identity they want to link,
+     * users must provide a `lite_identity_proof` signature. The lite consumer account signs
+     * [`Pallet::account_signing_payload`] of [`Pallet::register_person_message`].
+     *
+     * The consumer can choose if they want to have a new username or use an existing
+     * reservation made in the name of the lite consumer who will be linked.
+     */
+    "register_person": Anonymize<Ifbug00rch8etj>;
+    /**
+     * Update a person's authorization by ensuring they can still authenticate as people.
+     *
+     * This call must be performed at least `MinPersonAuthUpdateInterval` seconds after the
+     * last update in order to prevent spam.
+     */
+    "touch_person_authorization": undefined;
+    /**
+     * Remove an expired entry from a username reservation queue. The target entry is
+     * identified by `account` and can be at any position in the queue.
+     * Each call removes exactly one entry, so it must be called repeatedly to
+     * clear multiple expired reservations.
+     *
+     * This is a permissionless call; the origin must be authorized. The `account`
+     * parameter is also used for transaction pool deduplication, allowing parallel
+     * submissions that target different expired entries in the same queue.
+     */
+    "remove_expired_username_reservation": Anonymize<I28tfrqrmts741>;
+    /**
+     * Update the communication identifier key of a consumer.
+     *
+     * The origin must be the account registered for that consumer, regardless of their
+     * credibility.
+     */
+    "update_identifier_key": Anonymize<Ievhkup0angt51>;
+    /**
+     * Set the duration for which a username reservation is valid, in seconds.
+     *
+     * The origin must be root.
+     */
+    "set_username_reservation_duration": Anonymize<I1i6t85s8phv1c>;
+    /**
+     * Demote a full person to a lite person after their authorization has expired.
+     *
+     * This is a permissionless call; the origin must be authorized.
+     */
+    "demote_auth_expired": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * Associate a statement account with a notification context sequence.
+     *
+     * The associated account can submit statements while this notification registration is
+     * active.
+     * The origin must be `Origin::NotificationAlias`, created by the `AsResources`
+     * (`RegisterNotificationWithProof(..)`) transaction extension after proof validation.
+     * On success, increases statement allowance and stores registration state
+     * `{account_id, reference}`.
+     *
+     * Parameters:
+     * * `reference`: notification period/sequence pair.
+     * - `reference.period` must be the current statement-store period.
+     * - `reference.seq` must be in `0..=NotificationSlotsPerPeriod`.
+     * * `account_id`: statement account to authorize. Must not already be used by another
+     * notification registration.
+     */
+    "set_notification_statement_account_for_sequence": Anonymize<Id77vvrgqmru2o>;
+    /**
+     * Clear a stale notification registration and revoke its statement allowance.
+     *
+     * This is a permissionless call; the origin must be authorized.
+     * Succeeds only when the registration's period-derived expiry has elapsed.
+     * On success, removes notification registration state and decreases statement allowance.
+     *
+     * Parameters:
+     * * `account`: statement account previously associated with a notification registration.
+     * * `seq`: notification sequence to clear. Must match stored registration sequence and be
+     * in `0..=NotificationSlotsPerPeriod`.
+     */
+    "clear_expired_notification_sequence": Anonymize<I5os021n9mtdcr>;
+    /**
+     * Claim an anonymous statement store allowance for a target account.
+     *
+     * The origin must be `Origin::StmtStoreAlias`, produced by the `AsResources`
+     * (`RegisterStatementStoreAllowance(..)`) transaction extension after proof validation.
+     * On success, increases the statement allowance for `target_account` and stores the
+     * mapping in `StatementStoreAllowances`. Fails if the slot already has an entry in this
+     * period. [`Call::replace_statement_store_account`] moves a slot to another account.
+     *
+     * Parameters:
+     * * `period`: day number since Unix epoch. Must be in the accepted period window.
+     * * `seq`: slot number within the period, bounded by the collection-specific limit.
+     * * `target_account`: statement account to authorize.
+     */
+    "set_statement_store_account": Anonymize<I66tl4phltl6bg>;
+    /**
+     * Move a claimed statement store slot to another statement account.
+     *
+     * The origin must be `Origin::StmtStoreHolder`, produced by the `AsResources`
+     * (`ReplaceStatementStoreAccount(..)`) transaction extension after it verifies the
+     * signature of the account that holds the slot. Revokes that account's allowance and
+     * grants the current allowance to `new_account`.
+     *
+     * The entry timestamp must be earlier than the current timestamp, so submit after a
+     * block whose timestamp is later than the one in the entry.
+     *
+     * Parameters:
+     * * `period`: day number since Unix epoch. Must be the current period.
+     * * `alias`: the alias the slot was claimed under. Must match the origin.
+     * * `new_account`: statement account that takes over the slot.
+     * * `since`: the timestamp recorded in the slot's entry. Must match the entry.
+     */
+    "replace_statement_store_account": Anonymize<I410hpcujh5cfs>;
+    /**
+     * Remove expired statement store allowances for a past period.
+     *
+     * This is a permissionless call; the origin must be authorized.
+     * Removes up to `StmtStoreCleanupLimit` entries from `StatementStoreAllowances` for
+     * the given `period`, decreasing the statement allowance for each removed account.
+     */
+    "clear_expired_stmt_store_allowances": Anonymize<I4t3pgt4ilgpf6>;
+    /**
+     * Claim long-term storage on a remote chain using an anonymous membership proof.
+     *
+     * The origin must be `Origin::LongTermStorageClaim(alias, collection)`, created by the
+     * `AsResources` (`ClaimLongTermStorage(..)`) transaction extension after ring-VRF proof
+     * validation.
+     *
+     * Parameters:
+     * * `period`: the claiming period. Must be the current period or the previous one if
+     * within the grace window.
+     * * `counter`: the claim counter within the period. Must be less than
+     * `LongTermStorageClaimsPerPeriod`. Each counter produces a distinct alias.
+     * * `account_id`: the account to authorize for storage on the remote chain.
+     */
+    "claim_long_term_storage": Anonymize<Ifles5ioatcuip>;
+    /**
+     * Clear spent long-term storage aliases for an expired period.
+     *
+     * This is a permissionless call authorized via the `authorize` attribute. It can be
+     * called by anyone once a period has fully expired (past the grace window).
+     *
+     * Parameters:
+     * * `period`: the expired period to clear aliases for.
+     * * `limit`: the maximum number of entries to remove in this call.
+     */
+    "clear_expired_long_term_storage_aliases": Anonymize<Id2jcn0qee7h6f>;
+}>;
+export type I410hpcujh5cfs = {
+    "period": number;
+    "alias": SizedHex<32>;
+    "new_account": SS58String;
+    "since": bigint;
+};
+export type If1ipa9ulid6qe = AnonymousEnum<{
+    /**
+     * Set the value of a parameter.
+     *
+     * The dispatch origin of this call must be `AdminOrigin` for the given `key`. Values be
+     * deleted by setting them to `None`.
+     */
+    "set_parameter": Anonymize<Ia8jhs7idlu49t>;
+}>;
+export type Ia8jhs7idlu49t = {
+    "key_value": Enum<{
+        "StatementStorage": Enum<{
+            "StmtStoreSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "LiteStmtStoreSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "StmtStoreCleanupLimit": Anonymize<Idqsmalvqe2q98>;
+            "StmtStoreGraceWindow": Anonymize<Idqsmalvqe2q98>;
+            "NotificationSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "LiteNotificationSlotsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "LitePersonStatementLimit": Anonymize<Ifgi9ogkmn8u24>;
+            "PersonStatementLimit": Anonymize<Ifgi9ogkmn8u24>;
+        }>;
+        "BulletinStorage": Enum<{
+            "BulletinChainLocation": FixedSizeArray<1, Anonymize<I4pai6qnfk426l>>;
+            "LongTermStorageClaimsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "LongTermStorageCleanupLimit": Anonymize<Idqsmalvqe2q98>;
+            "LongTermStorageAllowanceForPeople": Anonymize<I3a55jj5i4nsbq>;
+            "LongTermStorageAllowanceForLitePeople": Anonymize<I3a55jj5i4nsbq>;
+            "BulletinTransactionStoragePalletIndex": Anonymize<Idqsmalvqe2q98>;
+        }>;
+        "OriginRestriction": Enum<{
+            "PeopleIdentityAndAliasAllowanceMax": Anonymize<Ia023ofm66k1pj>;
+            "PeopleIdentityAndAliasAllowanceRecovery": Anonymize<Ia023ofm66k1pj>;
+            "LitePeopleAllowanceMax": Anonymize<Ia023ofm66k1pj>;
+            "LitePeopleAllowanceRecovery": Anonymize<Ia023ofm66k1pj>;
+        }>;
+        "LitePersonhood": Enum<{
+            "RegistrationFee": Anonymize<Ia023ofm66k1pj>;
+            "PaidRegistrationThreshold": Anonymize<Idqsmalvqe2q98>;
+            "PaidRegistrationPeriod": Anonymize<Idqsmalvqe2q98>;
+            "PaidRegistrationsPerPeriod": Anonymize<Idqsmalvqe2q98>;
+            "MaxLitePeople": Anonymize<Idqsmalvqe2q98>;
+        }>;
+        "Coinage": Enum<{
+            "LoadDepositPrice": Anonymize<Ia023ofm66k1pj>;
+            "InstanceCreationDeposit": Anonymize<Ia023ofm66k1pj>;
+            "MaximumAge": Anonymize<Idqsmalvqe2q98>;
+            "UnloadTokenAllowancePerTimePeriodForPeople": Anonymize<Ia023ofm66k1pj>;
+            "UnloadTokenAllowancePerTimePeriodForLitePeople": Anonymize<Ia023ofm66k1pj>;
+            "MaxFreeUnloadTokensPerTimePeriod": Anonymize<Idqsmalvqe2q98>;
+        }>;
+    }>;
+};
+export type I4qcp3ful3oqo7 = ResultPayload<Anonymize<I200n1ov5tbcvr>, Anonymize<Id19hmjndp1blq>>;
+export type I3d1kf9gdt7vu6 = AnonymousEnum<{
+    "System": Anonymize<Iekve0i6djpd9f>;
+    "ParachainSystem": Anonymize<I3u72uvpuo4qrt>;
+    "Timestamp": Anonymize<I7d75gqfg6jh9c>;
+    "ParachainInfo": undefined;
+    "MultiBlockMigrations": Anonymize<I4oqb168b2d4er>;
+    "Balances": Anonymize<I68bgtos3ma58f>;
+    "Assets": Anonymize<I52be8isndtif4>;
+    "AssetRate": Anonymize<I5lh6k2tq92l6m>;
+    "OriginRestriction": Anonymize<Ic66p0e9lrjddl>;
+    "AssetConversion": Anonymize<I8mjih1eb4ekbi>;
+    "PoolAssets": Anonymize<I885rd9smlqfti>;
+    "CollatorSelection": Anonymize<I9dpq5287dur8b>;
+    "Session": Anonymize<I3ae50v4euhqtc>;
+    "ValidatorCollators": Anonymize<Ianhodvtqkfst2>;
+    "XcmpQueue": Anonymize<Ib7tahn20bvsep>;
+    "PolkadotXcm": Anonymize<I6k1inef986368>;
+    "CumulusXcm": undefined;
+    "MessageQueue": Anonymize<Ic2uoe7jdksosp>;
+    "Utility": Anonymize<Ia54vg76nnc7dc>;
+    "Multisig": Anonymize<I79qn4frjaj0co>;
+    "Proxy": Anonymize<Iakvqu7ng6ot7m>;
+    "Identity": Anonymize<Iqlbpc64e8vo4>;
+    "People": Anonymize<Ibonoioaoe1gho>;
+    "DummyDim": Anonymize<I3c4r0hatvif1e>;
+    "PeopleLite": Anonymize<I73bp2voogagim>;
+    "Resources": Anonymize<I4tf80rdidcl90>;
+    "ChunksManager": Anonymize<I9sqknhnkp2m32>;
+    "Members": Anonymize<I5jqqqoejlvk54>;
+    "Coinage": Anonymize<I8esfli4v15qu6>;
+    "MembersNotifier": Anonymize<Icbrd9mit313sa>;
+    "Parameters": Anonymize<If1ipa9ulid6qe>;
+    "NetworkSuffix": Anonymize<I7c0v5l51fkdhc>;
+}>;
+export type I9rg9qu0ishmio = ResultPayload<Anonymize<I23l5d04o1i1r5>, Anonymize<I8q3egd4gokqvg>>;
+export type I8q3egd4gokqvg = AnonymousEnum<{
+    "Invalid": Enum<{
+        "Call": undefined;
+        "Payment": undefined;
+        "Future": undefined;
+        "Stale": undefined;
+        "BadProof": undefined;
+        "AncientBirthBlock": undefined;
+        "ExhaustsResources": undefined;
+        "Custom": number;
+        "BadMandatory": undefined;
+        "MandatoryValidation": undefined;
+        "BadSigner": undefined;
+        "IndeterminateImplicit": undefined;
+        "UnknownOrigin": undefined;
+        "Module": {
+            "index": number;
+            "error": number;
+        };
+    }>;
+    "Unknown": TransactionValidityUnknownTransaction;
+}>;
+export type Iadnqjtl0qni0f = ResultPayload<Anonymize<I6g5lcd9vf2cr0>, Anonymize<I8q3egd4gokqvg>>;
+export type I8rvskaav8ege1 = ResultPayload<{
+    "execution_result": ResultPayload<Anonymize<Ia1u1r3n74r13c>, {
+        "post_info": Anonymize<Ia1u1r3n74r13c>;
+        "error": Anonymize<Ism6uljm4r2l6>;
+    }>;
+    "emitted_events": Anonymize<Icikdnmc2a3tuj>;
+    "local_xcm"?: Anonymize<Ieqgqma27vbupd>;
+    "forwarded_xcms": Anonymize<Ialhmrpub9sefe>;
+}, Anonymize<I55ku9c5gk50hb>>;
+export type Icikdnmc2a3tuj = Array<Anonymize<Icp4vbpsdqqomn>>;
+export type Imb63m3v5bbgd = ResultPayload<{
+    "execution_result": Anonymize<Ieqhmksji3pmv5>;
+    "emitted_events": Anonymize<Icikdnmc2a3tuj>;
+    "forwarded_xcms": Anonymize<Ialhmrpub9sefe>;
+}, Anonymize<I55ku9c5gk50hb>>;
+export type I15h4jnb8b841p = Array<Enum<{
+    "Top": Uint8Array;
+    "Child": {
+        "storage_key": Uint8Array;
+        "key": Uint8Array;
+    };
+}>>;
+export type Ifspe2sjf8kbdr = Array<{
+    "phase": Phase;
+    "event": Anonymize<I45u0rh3cgfts4>;
+    "topics": Anonymize<Ic5m5lp1oioo8r>;
+}>;
+export type I45u0rh3cgfts4 = AnonymousEnum<{
+    "System": Anonymize<I7c3a4thm6t63h>;
+    "ParachainSystem": Anonymize<Icbsekf57miplo>;
+    "Utility": Anonymize<Ibc1cj5bfcfods>;
+    "Balances": Anonymize<Ifhlvt8s3bh824>;
+    "TransactionPayment": TransactionPaymentEvent;
+    "SkipFeelessPayment": Anonymize<Iis17qun6haln>;
+    "AccumulateForward": Anonymize<Ia1s29bc0jgg7a>;
+    "CollatorSelection": Anonymize<I4srakrmf0fspo>;
+    "Session": Anonymize<I6ue0ck5fc3u44>;
+    "ValidatorCollators": Anonymize<I1ajuttn484m0g>;
+    "XcmpQueue": Anonymize<Idsqc7mhp6nnle>;
+    "PolkadotXcm": Anonymize<If95hivmqmkiku>;
+    "CumulusXcm": Anonymize<I5uv57c3fffoi9>;
+    "MessageQueue": Anonymize<I2kosejppk3jon>;
+    "TransactionStorage": Anonymize<I3pm6g8sfakph3>;
+    "DataRenewal": Anonymize<Ie06nk6ek5i6q9>;
+}>;
+export type I7c3a4thm6t63h = AnonymousEnum<{
+    /**
+     * An extrinsic completed successfully.
+     */
+    "ExtrinsicSuccess": Anonymize<Ia82mnkmeo2rhc>;
+    /**
+     * An extrinsic failed.
+     */
+    "ExtrinsicFailed": Anonymize<Ic6m2a4ca9up9b>;
+    /**
+     * `:code` was updated to the code with the given hash.
+     */
+    "CodeUpdated": Anonymize<I1jm8m1rh9e20v>;
+    /**
+     * A new account was created.
+     */
+    "NewAccount": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * An account was reaped.
+     */
+    "KilledAccount": Anonymize<Icbccs0ug47ilf>;
+    /**
+     * On on-chain remark happened.
+     */
+    "Remarked": Anonymize<I855j4i3kr8ko1>;
+    /**
+     * An upgrade was authorized.
+     */
+    "UpgradeAuthorized": Anonymize<Ibgl04rn6nbfm6>;
+    /**
+     * An invalid authorized upgrade was rejected while trying to apply it.
+     */
+    "RejectedInvalidAuthorizedUpgrade": Anonymize<I7cj8pba3on9g1>;
+}>;
+export type Ic6m2a4ca9up9b = {
+    "dispatch_error": Anonymize<Ic8a96k7q5dgvn>;
+    "dispatch_info": Anonymize<Ic9s8f85vjtncc>;
+};
+export type Ic8a96k7q5dgvn = AnonymousEnum<{
+    "Other": undefined;
+    "CannotLookup": undefined;
+    "BadOrigin": undefined;
+    "Module": Enum<{
+        "System": Anonymize<I5o0s7c8q1cc9b>;
+        "ParachainSystem": Anonymize<Icjkr35j4tmg7k>;
+        "Timestamp": undefined;
+        "ParachainInfo": undefined;
+        "WeightReclaim": undefined;
+        "Utility": Anonymize<I8dt2g2hcrgh36>;
+        "Balances": Anonymize<Idj13i7adlomht>;
+        "TransactionPayment": undefined;
+        "SkipFeelessPayment": undefined;
+        "AccumulateForward": undefined;
+        "Authorship": undefined;
+        "CollatorSelection": Anonymize<I36bcffk2387dv>;
+        "Session": Anonymize<I1e07dgbaqd1sq>;
+        "Aura": undefined;
+        "AuraExt": undefined;
+        "ValidatorCollators": Anonymize<I6o72l26aoph4>;
+        "AuthorityDiscovery": undefined;
+        "XcmpQueue": Anonymize<I14eacp8h2lvb8>;
+        "PolkadotXcm": Anonymize<I4vcvo9od6afmt>;
+        "CumulusXcm": undefined;
+        "MessageQueue": Anonymize<I5iupade5ag2dp>;
+        "TransactionStorage": Anonymize<Iddlurdin6pet3>;
+        "HopPromotion": undefined;
+        "DataRenewal": Anonymize<Ibmvkumv9budpp>;
+    }>;
+    "ConsumerRemaining": undefined;
+    "NoProviders": undefined;
+    "TooManyConsumers": undefined;
+    "Token": TokenError;
+    "Arithmetic": ArithmeticError;
+    "Transactional": TransactionalError;
+    "Exhausted": undefined;
+    "Corruption": undefined;
+    "Unavailable": undefined;
+    "RootNotAllowed": undefined;
+    "Trie": Anonymize<Idh4cj79bvroj8>;
+}>;
+export type I7cj8pba3on9g1 = {
+    "code_hash": SizedHex<32>;
+    "error": Anonymize<Ic8a96k7q5dgvn>;
+};
+export type Ibc1cj5bfcfods = AnonymousEnum<{
+    /**
+     * Batch of dispatches did not complete fully. Index of first failing dispatch given, as
+     * well as the error.
+     */
+    "BatchInterrupted": Anonymize<Iflcngn822pk01>;
+    /**
+     * Batch of dispatches completed fully with no error.
+     */
+    "BatchCompleted": undefined;
+    /**
+     * Batch of dispatches completed but has errors.
+     */
+    "BatchCompletedWithErrors": undefined;
+    /**
+     * A single item within a Batch of dispatches has completed with no error.
+     */
+    "ItemCompleted": undefined;
+    /**
+     * A single item within a Batch of dispatches has completed with error.
+     */
+    "ItemFailed": Anonymize<I2i2n7pdvi1cq>;
+    /**
+     * A call was dispatched.
+     */
+    "DispatchedAs": Anonymize<I6th68485q3rr4>;
+    /**
+     * Main call was dispatched.
+     */
+    "IfElseMainSuccess": undefined;
+    /**
+     * The fallback call was dispatched.
+     */
+    "IfElseFallbackCalled": Anonymize<I8n7sldoud7igi>;
+}>;
+export type Iflcngn822pk01 = {
+    "index": number;
+    "error": Anonymize<Ic8a96k7q5dgvn>;
+};
+export type I2i2n7pdvi1cq = {
+    "error": Anonymize<Ic8a96k7q5dgvn>;
+};
+export type I6th68485q3rr4 = {
+    "result": Anonymize<Ictv5krrpec92q>;
+};
+export type Ictv5krrpec92q = ResultPayload<undefined, Anonymize<Ic8a96k7q5dgvn>>;
+export type I8n7sldoud7igi = {
+    "main_error": Anonymize<Ic8a96k7q5dgvn>;
+};
+export type I5dr667b8u9pls = AnonymousEnum<{
+    /**
+     * Send a batch of dispatch calls.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatched without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     *
+     * This will return `Ok` in all circumstances. To determine the success of the batch, an
+     * event is deposited. If a call failed and the batch was interrupted, then the
+     * `BatchInterrupted` event is deposited, along with the number of successful calls made
+     * and the error of the failed call. If all were successful, then the `BatchCompleted`
+     * event is deposited.
+     */
+    "batch": Anonymize<I1h16vorgru4dp>;
+    /**
+     * Send a call through an indexed pseudonym of the sender.
+     *
+     * Filter from origin are passed along. The call will be dispatched with an origin which
+     * use the same filter as the origin of this call.
+     *
+     * NOTE: If you need to ensure that any account-based filtering is not honored (i.e.
+     * because you expect `proxy` to have been used prior in the call stack and you do not want
+     * the call restrictions to apply to any sub-accounts), then use `as_multi_threshold_1`
+     * in the Multisig pallet instead.
+     *
+     * NOTE: Prior to version *12, this was called `as_limited_sub`.
+     *
+     * The dispatch origin for this call must be _Signed_.
+     */
+    "as_derivative": Anonymize<I9eef22o8caemi>;
+    /**
+     * Send a batch of dispatch calls and atomically execute them.
+     * The whole transaction will rollback and fail if any of the calls failed.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatched without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     */
+    "batch_all": Anonymize<I1h16vorgru4dp>;
+    /**
+     * Dispatches a function call with a provided origin.
+     *
+     * The dispatch origin for this call must be _Root_.
+     *
+     * ## Complexity
+     * - O(1).
+     */
+    "dispatch_as": Anonymize<Ig283etm7tn0g>;
+    /**
+     * Send a batch of dispatch calls.
+     * Unlike `batch`, it allows errors and won't interrupt.
+     *
+     * May be called from any origin except `None`.
+     *
+     * - `calls`: The calls to be dispatched from the same origin. The number of call must not
+     * exceed the constant: `batched_calls_limit` (available in constant metadata).
+     *
+     * If origin is root then the calls are dispatch without checking origin filter. (This
+     * includes bypassing `frame_system::Config::BaseCallFilter`).
+     *
+     * ## Complexity
+     * - O(C) where C is the number of calls to be batched.
+     */
+    "force_batch": Anonymize<I1h16vorgru4dp>;
+    /**
+     * Dispatch a function call with a specified weight.
+     *
+     * This function does not check the weight of the call, and instead allows the
+     * Root origin to specify the weight of the call.
+     *
+     * The dispatch origin for this call must be _Root_.
+     *
+     * The call is always of the `Operational` class. Its weight is the given `weight`, so
+     * weighing it never weighs the inner `call`: anyone can submit this call, and weighing a
+     * large inner call would be work that the given `weight` does not pay for.
+     */
+    "with_weight": Anonymize<I7qogn6i6eh3k7>;
+    /**
+     * Dispatch a fallback call in the event the main call fails to execute.
+     * May be called from any origin except `None`.
+     *
+     * This function first attempts to dispatch the `main` call.
+     * If the `main` call fails, the `fallback` is attemted.
+     * if the fallback is successfully dispatched, the weights of both calls
+     * are accumulated and an event containing the main call error is deposited.
+     *
+     * In the event of a fallback failure the whole call fails
+     * with the weights returned.
+     *
+     * - `main`: The main call to be dispatched. This is the primary action to execute.
+     * - `fallback`: The fallback call to be dispatched in case the `main` call fails.
+     *
+     * ## Dispatch Logic
+     * - If the origin is `root`, both the main and fallback calls are executed without
+     * applying any origin filters.
+     * - If the origin is not `root`, the origin filter is applied to both the `main` and
+     * `fallback` calls.
+     *
+     * ## Use Case
+     * - Some use cases might involve submitting a `batch` type call in either main, fallback
+     * or both.
+     */
+    "if_else": Anonymize<I3cntb5efo88ke>;
+    /**
+     * Dispatches a function call with a provided origin.
+     *
+     * Almost the same as [`Pallet::dispatch_as`] but forwards any error of the inner call.
+     *
+     * The dispatch origin for this call must be _Root_.
+     */
+    "dispatch_as_fallible": Anonymize<Ig283etm7tn0g>;
+}>;
+export type I1h16vorgru4dp = {
+    "calls": Array<TxCallData>;
+};
+export type I9eef22o8caemi = {
+    "index": number;
+    "call": TxCallData;
+};
+export type Ig283etm7tn0g = {
+    "as_origin": Anonymize<I9cqlcs1cfiqgk>;
+    "call": TxCallData;
+};
+export type I7qogn6i6eh3k7 = {
+    "call": TxCallData;
+    "weight": Anonymize<I4q39t5hn830vp>;
+};
+export type I3cntb5efo88ke = {
+    "main": TxCallData;
+    "fallback": TxCallData;
+};
+export type Icum235tc5h0h5 = ResultPayload<Anonymize<Ictv5krrpec92q>, Anonymize<I8q3egd4gokqvg>>;
+export type I6cj1ibbnh609e = AnonymousEnum<{
+    "System": Anonymize<Iekve0i6djpd9f>;
+    "ParachainSystem": Anonymize<I3u72uvpuo4qrt>;
+    "Timestamp": Anonymize<I7d75gqfg6jh9c>;
+    "ParachainInfo": undefined;
+    "Utility": Anonymize<I5dr667b8u9pls>;
+    "Balances": Anonymize<I68bgtos3ma58f>;
+    "CollatorSelection": Anonymize<I9dpq5287dur8b>;
+    "Session": Anonymize<I3ae50v4euhqtc>;
+    "ValidatorCollators": Anonymize<Ianhodvtqkfst2>;
+    "XcmpQueue": Anonymize<Ib7tahn20bvsep>;
+    "PolkadotXcm": Anonymize<I6k1inef986368>;
+    "CumulusXcm": undefined;
+    "MessageQueue": Anonymize<Ic2uoe7jdksosp>;
+    "TransactionStorage": Anonymize<I68hv2obuqj2ot>;
+    "HopPromotion": Anonymize<Ievgomvcu5futk>;
+    "DataRenewal": Anonymize<I3862no0724u4g>;
+}>;
+export type Ieuukv2031u9mv = ResultPayload<{
+    "execution_result": ResultPayload<Anonymize<Ia1u1r3n74r13c>, {
+        "post_info": Anonymize<Ia1u1r3n74r13c>;
+        "error": Anonymize<Ic8a96k7q5dgvn>;
+    }>;
+    "emitted_events": Anonymize<I2urda2p7739q8>;
+    "local_xcm"?: Anonymize<Ieqgqma27vbupd>;
+    "forwarded_xcms": Anonymize<Ialhmrpub9sefe>;
+}, Anonymize<I55ku9c5gk50hb>>;
+export type I2urda2p7739q8 = Array<Anonymize<I45u0rh3cgfts4>>;
+export type Iajqk5ag4e7a97 = ResultPayload<{
+    "execution_result": Anonymize<Ieqhmksji3pmv5>;
+    "emitted_events": Anonymize<I2urda2p7739q8>;
+    "forwarded_xcms": Anonymize<Ialhmrpub9sefe>;
+}, Anonymize<I55ku9c5gk50hb>>;
 export {};

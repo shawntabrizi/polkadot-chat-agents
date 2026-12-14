@@ -249,6 +249,7 @@ export async function acquireIdentitySession({
   enrollmentVoucher = null,
   savedSession = null,
   persistSession = null,
+  voucherOnly = false,
   fetchImpl = fetch,
 }) {
   const directToken = typeof accessToken === "string" ? accessToken.trim() : "";
@@ -279,7 +280,12 @@ export async function acquireIdentitySession({
   }
 
   let enrolled;
-  if (mnemonic) {
+  if (voucherOnly) {
+    if (enrollmentVoucher == null || String(enrollmentVoucher).trim() === "") {
+      throw new Error("this network's identity service accepts no key proof: set PCA_IDENTITY_VOUCHER to an enrollment voucher from its operator (one per bot)");
+    }
+    enrolled = await redeemIdentityVoucher({ backendUrl, secret: enrollmentVoucher, mnemonic, fetchImpl });
+  } else if (mnemonic) {
     try {
       enrolled = await obtainIdentitySession({ backendUrl, mnemonic, fetchImpl });
     } catch (error) {

@@ -54,6 +54,42 @@ export const PASEO = Object.freeze({
   }),
 });
 
+// Polkadot mainnet: the network the released Polkadot app (Google Play
+// io.pcf.polkadotapp, 2026-12-09) runs on. The app's own build carries no
+// endpoints (Firebase Remote Config); these come from PCF's published
+// production stack, Polkadot-Community-Foundation/trinity-stack-polkadot
+// model.json, checked live 2026-12-14 (every HOP node serves hop_*).
+// The identity service runs its attestation layer in hard mode: a bot's key
+// proof alone is refused (403 INTEGRITY_FAILED), so a bot registers with an
+// enrollment voucher from the service's operator (PCA_IDENTITY_VOUCHER).
+export const POLKADOT = Object.freeze({
+  id: "polkadot",
+  name: "Polkadot",
+  peopleEndpoints: Object.freeze([
+    "wss://polkadot-people-rpc.polkadot.io",
+    "wss://people-polkadot-rpc.n.dwellir.com",
+  ]),
+  identityBackendUrl: "https://polkadot-app.api.pcf.network",
+  identityRegistrationAuth: "voucher",
+  assetHubEndpoints: Object.freeze([
+    "wss://polkadot-asset-hub-rpc.polkadot.io",
+    "wss://asset-hub-polkadot-rpc.n.dwellir.com",
+  ]),
+  bulletin: Object.freeze({
+    name: "Bulletin Polkadot",
+    rpcEndpoint: "wss://bulletin-rpc.polkadot.io",
+    hopEndpoints: Object.freeze([
+      "wss://bulletin.dpstk.de",
+      "wss://bulletin.faradaynodes.com",
+      "wss://bulletin-rpc.obis.dev",
+      "wss://rpc.interweb-it.com/bulletin-polkadot-col",
+      "wss://bulletin.tservices.es:30549",
+      "wss://bulletin.rubynodes.io",
+      "wss://bulletin.amperfix.de",
+    ]),
+  }),
+});
+
 // The local sandbox (sandbox/): a store node and a directory that plays the
 // People chain and the identity backend, on this machine only. It has no
 // fixed endpoints — `pca create --network sandbox` reads them from the running
@@ -72,7 +108,7 @@ export const SANDBOX = Object.freeze({
 });
 
 export const DEFAULT_NETWORK_PROFILE = PRODUCTS_DEVNET.id;
-export const NETWORK_PROFILES = Object.freeze([PRODUCTS_DEVNET, PASEO, SANDBOX]);
+export const NETWORK_PROFILES = Object.freeze([PRODUCTS_DEVNET, PASEO, POLKADOT, SANDBOX]);
 export const NETWORK_PROFILE_IDS = Object.freeze(NETWORK_PROFILES.map((profile) => profile.id));
 
 export function configuredNetworkProfile(id) {

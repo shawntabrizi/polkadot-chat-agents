@@ -19,8 +19,8 @@ import { AccountId, Enum } from "polkadot-api";
 import { getPolkadotSigner } from "polkadot-api/signer";
 import { DEV_PHRASE, mnemonicToMiniSecret } from "@polkadot-labs/hdkd-helpers";
 import { createChainClient } from "./chain-client.mjs";
-import { bulletinPaseoNextV2, productsDevnetBulletin } from "./descriptors.mjs";
-import { PASEO, PRODUCTS_DEVNET } from "./network-config.mjs";
+import { bulletinPaseoNextV2, polkadotBulletin, productsDevnetBulletin } from "./descriptors.mjs";
+import { PASEO, POLKADOT, PRODUCTS_DEVNET } from "./network-config.mjs";
 import { DEVNET_FILE_ALLOWANCE_STEP, describeTestnetFileAllowance } from "./testnet-file-allowance.mjs";
 import { chunkCount, cidOf, contentHash, decryptAttachment, encryptAttachment } from "./attachment-crypto.mjs";
 import { withTimeout } from "../vendor/lib/async-utils.mjs";
@@ -40,6 +40,7 @@ const TESTNET_GENESES = Object.freeze({
 const PROFILE_BULLETIN = Object.freeze({
   [PRODUCTS_DEVNET.id]: { genesis: productsDevnetBulletin.genesis, gateway: "https://devnet-ipfs.api.polkadotcommunity.foundation/ipfs/" },
   [PASEO.id]: { genesis: bulletinPaseoNextV2.genesis, gateway: "https://paseo-bulletin-next-ipfs.polkadot.io/ipfs/" },
+  [POLKADOT.id]: { genesis: polkadotBulletin.genesis, gateway: "https://ipfs.api.pcf.network/ipfs/" },
 });
 
 /**

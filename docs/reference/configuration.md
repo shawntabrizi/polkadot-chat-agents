@@ -39,7 +39,7 @@ As `pca deploy` generates it (container paths shown):
 
 # identity & network
 BOT_SEED_HEX=0x2222…            # root mini-secret; wallet/chat/identifier keys derive from it (required)
-BOT_NETWORK_PROFILE=devnet      # devnet (default) | paseo; keeps matching off-chain services together
+BOT_NETWORK_PROFILE=devnet      # devnet (default) | paseo | polkadot; keeps matching off-chain services together
 BOT_ENDPOINT=wss://people-paseo.rotko.net  # statement-store RPC node it polls & publishes to
 BOT_USERNAME=codebot.61         # registered network username (display/search); cosmetic to the transport
 BOT_ALLOWED_PEERS=40d4fd…,7015… # peer account hexes allowed to message it. EMPTY = public (anyone)
@@ -259,7 +259,7 @@ variables `pca deploy` writes into `bot.env` automatically.
 |---|---|---|
 | `BOT_TRANSPORT` | `polkadot-app` | `polkadot-app` or `t3ams`. Set by `pca create --transport …`; selects the matching runner. **gen** |
 | `BOT_SEED_HEX` | — (required) | Root mini-secret; all keys derive from it. **gen** |
-| `BOT_NETWORK_PROFILE` | `devnet` when no custom endpoint is supplied | `devnet`, `paseo`, or `sandbox`; selects the matching People descriptor, fallback RPCs, identity service, and Bulletin service. Empty means a compatible custom endpoint. `sandbox` is the local sandbox (`pcs up`): no fixed endpoints, `ws://` on loopback, and People-chain reads go to its control API. **gen** |
+| `BOT_NETWORK_PROFILE` | `devnet` when no custom endpoint is supplied | `devnet`, `paseo`, `polkadot`, or `sandbox`; selects the matching People descriptor, fallback RPCs, identity service, and Bulletin service. Empty means a compatible custom endpoint. `sandbox` is the local sandbox (`pcs up`): no fixed endpoints, `ws://` on loopback, and People-chain reads go to its control API. **gen** |
 | `BOT_ENDPOINT` | Products Devnet People wss | Statement-store RPC node to poll and publish to. **gen** |
 | `BOT_SANDBOX_URL` | — | With `BOT_NETWORK_PROFILE=sandbox` (required then): the sandbox control API that plays the People chain (identifier keys, username owners). **gen** |
 | `BOT_USERNAME` | `""` | Registered network username (display/search only). **gen** |
@@ -271,6 +271,7 @@ Named profiles are deliberately complete rather than aliases for one RPC:
 |---|---|---|---|
 | `devnet` (default) | `wss://people-paseo.rotko.net` (with the other Products Devnet community RPCs as fallbacks) | `https://polkadot-app.api.polkadotcommunity.foundation` | `wss://bullet.sik.rocks` plus the Products Devnet HOP node set |
 | `paseo` | `wss://paseo-people-next-system-rpc.polkadot.io` | `https://identity.parity-prod.parity.io` | `wss://paseo-bulletin-next-rpc.polkadot.io` and the two `paseo-hop-next-*` nodes |
+| `polkadot` | `wss://polkadot-people-rpc.polkadot.io` (Dwellir as fallback); DotNS reads on `wss://polkadot-asset-hub-rpc.polkadot.io` | `https://polkadot-app.api.pcf.network` (hard attestation: needs `PCA_IDENTITY_VOUCHER`) | `wss://bulletin-rpc.polkadot.io` and the seven HOP nodes of PCF's production stack (`trinity-stack-polkadot` `model.json`); receive only, no file sending |
 | `sandbox` | the daemon's store node (`pcs up`, read at create time) | the daemon's control API | the daemon's HOP node (`ws://` on loopback; saved as `hopUrl`, written as `BOT_HOP_UPLOAD_NODE`/`BOT_HOP_ALLOWED_NODES`; the bot's upload signer is registered for the sandbox's Bulletin allowance) |
 
 Devnet and Paseo registration normally need no environment credential: `pca` obtains a
@@ -280,7 +281,7 @@ variables are supported; neither is passed to a running or deployed bot:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `PCA_IDENTITY_VOUCHER` | — | Optional single-use, base64-encoded 32-byte enrollment voucher for the selected backend, used only as a fallback when automatic client-proof enrollment is rejected by a hard attestation gate. `pca` never saves it. |
+| `PCA_IDENTITY_VOUCHER` | — | Single-use, base64-encoded 32-byte enrollment voucher for the selected backend. On `devnet` and `paseo` it is a fallback when automatic client-proof enrollment is refused by a hard attestation gate. On `polkadot` it is required: that service accepts no key proof, so `pca` redeems the voucher directly. One voucher per bot, from the service's operator. `pca` never saves it. |
 | `PCA_IDENTITY_TOKEN` | — | Existing identity-backend bearer token for controlled automation; overrides automatic session acquisition. |
 | `PCA_METADATA_CACHE_DIR` | `~/.pca/cache/metadata` | Where `pca`, the bot runtime and the sandbox cache each chain's runtime metadata (public, keyed by code hash). The public nodes take up to a minute to serve it; with the cache only the first run after a runtime upgrade pays. |
 

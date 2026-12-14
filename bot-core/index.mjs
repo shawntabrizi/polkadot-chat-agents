@@ -113,7 +113,7 @@ import { createDao, DEFAULT_DAO_VOTING_SECS } from "./lib/dao.mjs";
 import { createColorSwatch } from "./lib/color.mjs";
 import { createClient as createPapiClient } from "polkadot-api";
 import { getWsProvider, WsEvent } from "polkadot-api/ws";
-import { paseoPeopleNext, productsDevnetPeople } from "./lib/descriptors.mjs";
+import { peopleDescriptorFor } from "./lib/descriptors.mjs";
 import {
   DEFAULT_NETWORK_PROFILE,
   NETWORK_PROFILE_IDS,
@@ -199,7 +199,7 @@ if (sandbox && (!env.BOT_ENDPOINT?.trim() || !sandboxUrl)) {
 }
 const endpoint = env.BOT_ENDPOINT?.trim() || networkProfile?.peopleEndpoints[0] || PRODUCTS_DEVNET.peopleEndpoints[0];
 const endpoints = peopleEndpointsFor(endpoint, networkProfile?.id);
-const peopleDescriptor = networkProfile?.id === PASEO.id ? paseoPeopleNext : productsDevnetPeople;
+const peopleDescriptor = peopleDescriptorFor(networkProfile?.id);
 const seedHex = (env.BOT_SEED_HEX ?? "").trim();
 const bridgePort = numberEnv("BOT_BRIDGE_PORT", 8799, { min: 0, max: 65_535 });
 // The bridge exposes decrypted inbound messages and can publish as the bot.
@@ -444,7 +444,14 @@ const mediaDownloadQueueCap = numberEnv("BOT_MEDIA_DOWNLOAD_QUEUE_CAP", 100, { m
 // that already permits them for the statement store (the local sandbox, whose
 // HOP node is on loopback) and for tests via BOT_HOP_ALLOW_INSECURE.
 const hopAllowInsecure = env.BOT_HOP_ALLOW_INSECURE === "1" || Boolean(networkProfile?.insecureEndpoints);
-const hopAllowedNodes = String(env.BOT_HOP_ALLOWED_NODES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+// Trusted HOP hosts: the operator's list, else the named network's published
+// HOP nodes (the app trusts exactly its network's list, HopNodeUrlProvider).
+// Without either, every HOP download is refused.
+const hopAllowedNodes = (() => {
+  const configured = String(env.BOT_HOP_ALLOWED_NODES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (configured.length) return configured;
+  return (networkProfile?.bulletin?.hopEndpoints ?? []).map((endpoint) => new URL(endpoint).hostname);
+})();
 const mediaStore = createMediaStore({
   dir: env.BOT_STATE_DIR ? path.join(env.BOT_STATE_DIR, "media") : fs.mkdtempSync(path.join(os.tmpdir(), "bot-media-")),
   ttlHours: numberEnv("BOT_MEDIA_TTL_HOURS", 48, { min: 1, max: 24 * 365 }),

@@ -25,6 +25,18 @@
       "metadata": ".papi/metadata/productsDevnetBulletin.scale",
       "genesis": "0xe101f0fa4627d29a257645e02be86d80378fea1a2bf8fa6a918d150ebc760a59",
       "codeHash": "0xcfc45b6f601f6e2971053639331432857feea30c7668279df079b33eed7e01dc"
+    },
+    "polkadotPeople": {
+      "wsUrl": "wss://polkadot-people-rpc.polkadot.io",
+      "metadata": ".papi/metadata/polkadotPeople.scale",
+      "genesis": "0x67fa177a097bfa18f77ea95ab56e9bcdfeb0e5b8a40e46298bb93e16b6fc5008",
+      "codeHash": "0x6cdccc98a5b2d94a626dbd07b2279c42d859c7642fe2ee65dcdde3051e5c496d"
+    },
+    "polkadotBulletin": {
+      "wsUrl": "wss://bulletin-rpc.polkadot.io",
+      "metadata": ".papi/metadata/polkadotBulletin.scale",
+      "genesis": "0x2761c95259d59e55ae3daf756c1413b46e45a5a2987299f8ef8e5d8e4776cbc4",
+      "codeHash": "0x48b3cedcec8b4ff7a582d26678e06a32fff0e5eb651dc5d80f30f7a3a10f6e19"
     }
   }
 }
