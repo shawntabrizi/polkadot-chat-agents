@@ -225,3 +225,53 @@ test("an ACK that lands while an extension is being submitted does not crash the
   await c.submitted;
   assert.ok(submits.length >= 3);
 });
+
+test("the cap may be a function: a smaller allowance shrinks the next batch", async () => {
+  let cap = 10_000;
+  const h = makeHarness({ maxPayloadBytes: () => cap });
+  cap = 62; // fits one short message (60 bytes), not two (65)
+  h.lanes.enqueue("peer", "m1");
+  h.lanes.enqueue("peer", "m2");
+  await h.settle();
+  assert.equal(h.submits.length, 1);
+  assert.deepEqual(h.slot().opaques, ["m1"]);
+});
+
+test("a batch the node refuses for its size is split, and no message is lost", async () => {
+  const submits = [];
+  let rid = 0;
+  const lanes = createOutboundLanes({
+    encodeBatch: (peerHex, requestId, opaques) => Buffer.from(JSON.stringify({ requestId, opaques })),
+    submitPayload: async (peerHex, payload) => {
+      // The node takes at most ~2 messages per statement.
+      if (JSON.parse(payload.toString()).opaques.length > 2) {
+        const e = new Error("statement_submit invalid: dataTooLarge");
+        e.statementSubmitReason = "dataTooLarge";
+        throw e;
+      }
+      submits.push(JSON.parse(payload.toString()));
+    },
+    makeRequestId: () => `RID-${++rid}`,
+    ackGraceMs: 3_600_000,
+  });
+  const sends = ["m1", "m2", "m3", "m4", "m5"].map((m) => lanes.enqueue("peer", m));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok(submits.length >= 1);
+  assert.ok(submits[0].opaques.length <= 2);
+  // Drain: ACK each statement in turn.
+  for (let i = 0; i < 10 && submits.length; i += 1) {
+    lanes.onAck("peer", submits[submits.length - 1].requestId);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  const carried = new Set(submits.flatMap((s) => s.opaques));
+  assert.deepEqual([...carried].sort(), ["m1", "m2", "m3", "m4", "m5"]);
+  for (const s of sends) await s.submitted;
+});
+
+test("onAck tells the caller whether it freed the slot", async () => {
+  const h = makeHarness();
+  h.lanes.enqueue("peer", "m1");
+  await h.settle();
+  assert.equal(h.lanes.onAck("peer", "RID-0"), null);
+  assert.equal(typeof h.lanes.onAck("peer", h.slot().requestId)?.submittedAt, "number");
+});

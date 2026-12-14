@@ -113,9 +113,45 @@ A reply is split by `lib/chunk.mjs` (`BOT_REPLY_CHUNK_BYTES`, default 4000
 UTF-8 bytes; splits prefer paragraph boundaries, re-open code fences across
 parts, never tear a UTF-8 code point) into several messages that ride the
 outbound lane in order. This keeps every bubble readable and every statement
-far below the account's 500 KiB statement allowance
-(`LitePersonStatementLimit` on the people chain). The first part finalizes the
-live placeholder; the rest follow as messages.
+small. The first part finalizes the live placeholder; the rest follow as
+messages.
+
+### The statement allowance
+
+The node keeps at most `max_count` statements and `max_size` data bytes per
+account (chain state `":statement_allowance:" ++ account`). A submit that goes
+over either limit makes the node evict the account's lowest-priority
+statements first, without telling anyone. The bot's 1:1 priorities are
+timestamps, so the victim is the oldest statement. Measured 2026-12-14:
+
+| Network | Lite person allowance |
+|---|---|
+| Polkadot mainnet | 15 statements, 51,200 bytes |
+| Paseo Next | 50 statements, 102,400 or 512,000 bytes |
+| Products Devnet | 50 statements, 512,000 bytes |
+
+One peer needs about two of the bot's statements (a reply and an ACK), so on
+mainnet seven active peers fill the account. `lib/statement-budget.mjs`
+mirrors the node's eviction before every submit:
+
+- The bot reads its allowance at start, every hour, and after a refusal for
+  size or count (`BOT_STATEMENT_ALLOWANCE`). Without one (a node without
+  `state_getStorage`) the budget is off and the cap is 480 KiB.
+- A batch grows to 45% of `max_size` at most (23,040 bytes on mainnet).
+- A statement a peer still needs is protected: an unACKed reply or opener for
+  24 h, and an ACK until the peer ACKs a later reply (both sit on the same
+  session topic), or 60 s.
+- When the next submit would evict a protected statement, the bot first
+  re-submits it ("refresh", `BOT_STATEMENT_REFRESHED`): the same data with a
+  new, highest priority, so the node evicts free statements instead.
+- When the protected statements cannot all fit, the submit waits up to 30 s
+  (10 s for an ACK; `BOT_STATEMENT_BUDGET_WAIT`). Then it keeps unACKed
+  replies and openers before ACKs, newest first, and lets the node evict the
+  rest (`BOT_STATEMENT_BUDGET_EVICTS`, `BOT_STATEMENT_EVICTED`).
+- A group statement has a real expiry, so its priority is below every 1:1
+  statement: it never pushes a 1:1 statement out, and it is the first to go.
+- A batch the node refuses for size is split and sent again
+  (`BOT_OUTBOUND_SPLIT`).
 
 ### Batches
 

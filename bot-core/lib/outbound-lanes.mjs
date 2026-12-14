@@ -34,7 +34,7 @@ export const createOutboundLanes = ({
   encodeBatch,   // (peerHex, requestId, opaques, { forceIdentity }) -> payload bytes (throws if peer unknown)
   submitPayload, // (peerHex, payload, { forceIdentity }) -> Promise<void>
   makeRequestId, // () -> string
-  maxPayloadBytes = 480 * 1024, // statement cap (500 KiB allowance) minus envelope headroom
+  maxPayloadBytes = 480 * 1024, // statement cap in bytes, or a function: the budget sets it from the allowance
   maxExtensions = 8, // after this many in-slot replacements, wait for the ACK instead
   maxQueued = 200,   // per-lane backpressure: beyond this, enqueue rejects
   ackGraceMs = 60_000, // un-ACKed current + queued messages -> slot takeover after this
@@ -46,6 +46,7 @@ export const createOutboundLanes = ({
   // entry:   { opaque, messageId, forceIdentity, supersedes, submitted{resolve,reject},
   //            delivered{resolve}, submittedAt }
   const LANE_CAP = 500;
+  const capBytes = () => (typeof maxPayloadBytes === "function" ? maxPayloadBytes() : maxPayloadBytes);
   const laneFor = (peerHex) => {
     let lane = lanes.get(peerHex);
     if (!lane) {
@@ -60,6 +61,11 @@ export const createOutboundLanes = ({
     }
     return lane;
   };
+
+  // The node refused the statement for its size (statement_submit "invalid"
+  // dataTooLarge / "rejected" over the account's bytes, or the budget).
+  const isTooLarge = (e) => /dataTooLarge|tooLarge|exceeds the account allowance/i
+    .test(`${e?.statementSubmitReason ?? ""} ${e?.statementBudget ?? ""} ${e?.message ?? ""}`);
 
   const resolveEntries = (entries, ok) => {
     for (const e of entries) e.delivered.resolve(ok);
@@ -88,6 +94,9 @@ export const createOutboundLanes = ({
     let taken = 0;
     let requestId = null;
     let payload = null;
+    const hardCap = capBytes();
+    // After a size refusal the lane packs under a lower, lane-local cap.
+    const cap = Math.min(hardCap, lane.splitCap ?? Infinity);
     while (taken < lane.queue.length && lane.queue[taken].forceIdentity === flag) {
       const next = lane.queue[taken];
       const supersedes = new Set(next.supersedes ?? []);
@@ -101,19 +110,20 @@ export const createOutboundLanes = ({
         next.delivered.resolve(false);
         continue;
       }
-      if (encoded.length > maxPayloadBytes && entries.length > base.length) break; // batch full; rest waits
-      if (encoded.length > maxPayloadBytes && candidate.length === 1) {
+      if (encoded.length > cap && entries.length > base.length) break; // batch full; rest waits
+      if (encoded.length > hardCap && candidate.length === 1) {
         // A single message that can never fit: reject it, don't wedge the lane.
         lane.queue.splice(taken, 1);
-        next.submitted.reject(new Error(`message exceeds statement payload cap (${encoded.length} > ${maxPayloadBytes} bytes)`));
+        next.submitted.reject(new Error(`message exceeds statement payload cap (${encoded.length} > ${hardCap} bytes)`));
         next.delivered.resolve(false);
         continue;
       }
-      if (encoded.length > maxPayloadBytes) break;
+      if (encoded.length > cap && candidate.length > 1) break;
       entries = candidate;
       requestId = rid;
       payload = encoded;
       taken += 1;
+      if (encoded.length > cap) break; // a lone message over the split cap goes alone
     }
     if (!requestId) return null;
     lane.queue.splice(0, taken);
@@ -166,6 +176,14 @@ export const createOutboundLanes = ({
         try {
           await submitPayload(peerHex, batch.payload, { forceIdentity: batch.flag });
         } catch (e) {
+          // Too big for the node: put the new messages back and pack smaller.
+          // A lone message that cannot fit falls through and fails below.
+          if (isTooLarge(e) && newEntries.length > 1) {
+            lane.splitCap = Math.max(1, Math.floor(batch.payload.length / 2));
+            lane.queue.unshift(...newEntries);
+            log("BOT_OUTBOUND_SPLIT", { to: peerHex, messages: newEntries.length, cap: lane.splitCap });
+            continue;
+          }
           // Submit failed (chain outage, rejection): fail the NEW entries —
           // an extension leaves the old statement untouched in the slot, so
           // the current batch stays valid as-is.
@@ -174,6 +192,7 @@ export const createOutboundLanes = ({
           blocked = true;
           return;
         }
+        lane.splitCap = null;
         resolveEntries(droppedBySupersede, false);
         for (const en of newEntries) en.submitted.resolve();
         clearGrace(lane);
@@ -226,13 +245,16 @@ export const createOutboundLanes = ({
 
     // Feed the peer's session-response ACKs here. Only the CURRENT requestId
     // advances the lane (a superseded id proves a fetch of an older batch).
+    // Returns { submittedAt } of the freed statement, or null.
     onAck(peerHex, requestId) {
       const lane = lanes.get(peerHex);
-      if (!lane?.current || lane.current.requestId !== requestId) return;
+      if (!lane?.current || lane.current.requestId !== requestId) return null;
+      const { submittedAt } = lane.current;
       resolveEntries(lane.current.entries, true);
       clearGrace(lane);
       lane.current = null;
       void pump(peerHex);
+      return { submittedAt };
     },
 
     // A session lifecycle policy may retire a peer that has been inactive for

@@ -157,6 +157,35 @@ test("accountFull: a full account evicts its lowest expiry only for a higher new
     assert.deepEqual(await c.submit(await signed(bob, { channel: hex32("04"), topics: [TOPIC], expiry: e1 })), { status: "new" });
   }));
 
+test("dataTooLarge: with a byte limit, older statements are evicted for bytes, a too-big one is refused", () =>
+  withNode({ maxCountPerAccount: 10, maxSizePerAccount: 100 }, async (node, open) => {
+    const c = await open();
+    const data = (n) => new Uint8Array(n);
+    const [e1, e2, e3] = [expiryIn(3600, 1), expiryIn(3600, 2), expiryIn(3600, 3)];
+    await c.submit(await signed(alice, { channel: hex32("01"), topics: [TOPIC], expiry: e1, data: data(40) }));
+    await c.submit(await signed(alice, { channel: hex32("02"), topics: [TOPIC], expiry: e2, data: data(40) }));
+    // 40 + 40 + 40 > 100: the lowest expiry goes.
+    assert.deepEqual(await c.submit(await signed(alice, { channel: hex32("03"), topics: [TOPIC], expiry: e3, data: data(40) })), { status: "new" });
+    assert.deepEqual(node.list({ signer: alice.account }).map((x) => x.expiry).sort(), [e2, e3].sort());
+    // Bigger than the whole allowance.
+    const big = await c.submit(await signed(alice, { channel: hex32("04"), topics: [TOPIC], expiry: expiryIn(3600, 4), data: data(101) }));
+    assert.equal(big.status, "rejected");
+    assert.equal(big.reason, "dataTooLarge");
+    // Fits only by evicting a statement it does not outrank.
+    const low = await c.submit(await signed(alice, { channel: hex32("05"), topics: [TOPIC], expiry: e1, data: data(60) }));
+    assert.equal(low.reason, "dataTooLarge");
+  }));
+
+test("serveAllowance: state_getStorage answers the allowance key as a People node does", () =>
+  withNode({ maxCountPerAccount: 15, maxSizePerAccount: 51_200, serveAllowance: true }, async (node, open) => {
+    const c = await open();
+    const key = `0x${Buffer.from(":statement_allowance:").toString("hex")}${alice.account}`;
+    assert.equal(await c.call("state_getStorage", [key]), "0x0f00000000c80000");
+    assert.equal(await c.call("state_getStorage", ["0x1234"]), null);
+    node.serveAllowance = false;
+    await assert.rejects(c.call("state_getStorage", [key]), /Method not found/);
+  }));
+
 test("initial dumps are paged with a correct remaining count; live pushes carry none", () =>
   withNode({ pageSize: 2 }, async (node, open) => {
     const writer = await open();

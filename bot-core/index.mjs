@@ -82,6 +82,7 @@ import { createPeerClock } from "./lib/peer-clock.mjs";
 import { commandCatalog, resolveModelPolicy } from "./lib/commands.mjs";
 import { splitMessageText } from "./lib/chunk.mjs";
 import { createOutboundLanes } from "./lib/outbound-lanes.mjs";
+import { allowanceStorageKey, createStatementBudget, decodeAllowance } from "./lib/statement-budget.mjs";
 import { createDeletionLedger, createExtensionObserver, createMessageDeleter, parseProtocolExtensions } from "./lib/message-deletion.mjs";
 import { EXTENSION_KINDS, capabilitiesKey, chooseAttachmentRail, createCapabilitiesSent, createPeerCapabilities, ownCapabilities } from "./lib/capabilities.mjs";
 import { TYPING_MIN_INTERVAL_MS, TYPING_PLACEHOLDER_AFTER_MS, TYPING_TTL_MS, createTypingAndSeen } from "./lib/typing-seen.mjs";
@@ -237,8 +238,8 @@ const liveTtlMs = numberEnv("BOT_LIVE_TTL_MS", 600_000, { min: 1000, max: 7 * 86
 const liveTimeoutText = env.BOT_LIVE_TIMEOUT_TEXT
   ?? "⚠️ I lost track of this one — something went wrong on my end. Please send it again.";
 // Long answers are split into parts of at most this many UTF-8 bytes — each
-// part is one chat bubble. Well under the statement allowance (a lite person
-// gets 500 KiB), sized for mobile readability (Telegram-proven ~4k).
+// part is one chat bubble. Well under the statement allowance (a mainnet lite
+// person gets 51,200 bytes in all), sized for mobile readability (Telegram-proven ~4k).
 const replyChunkBytes = numberEnv("BOT_REPLY_CHUNK_BYTES", 4000, { min: 128, max: 480 * 1024 });
 // Greet mode: on startup the bot opens the chat with each allowlisted owner it
 // has never talked to (once ever, persisted) — a liveness signal, so the owner
@@ -845,6 +846,13 @@ const identifierWait = createIdentifierWait({
 const PRIORITY_OFFSET = 1_763_164_800n;
 const PRIORITY_HIGH = 0xffff_ffff_0000_0000n;
 let lastPriority = 0n;
+// The priority the next submit will get, without taking it: the budget plans
+// the node's eviction with it.
+const peekPriority = () => {
+  const now = BigInt(Math.floor(Date.now() / 1000));
+  const p = PRIORITY_HIGH | (now > PRIORITY_OFFSET ? now - PRIORITY_OFFSET : 0n);
+  return p <= lastPriority ? lastPriority + 1n : p;
+};
 const expiryFactory = (attempt = 0) => {
   const now = BigInt(Math.floor(Date.now() / 1000));
   const base = now > PRIORITY_OFFSET ? now - PRIORITY_OFFSET : 0n;
@@ -852,6 +860,55 @@ const expiryFactory = (attempt = 0) => {
   if (p <= lastPriority) p = lastPriority + 1n;
   lastPriority = p;
   return p;
+};
+
+// ---------- statement allowance budget (lib/statement-budget.mjs) ----------
+// The node evicts the account's oldest statements when a submit goes over the
+// allowance. Every submit below goes through budgetedSubmit, which first makes
+// sure no statement a peer still needs is the one pushed out.
+const statementBudget = createStatementBudget({
+  log,
+  refresh: (entry) => submitBounded({
+    walletPair: wallet, channel: hexToBytes(entry.channel), topics: entry.topics,
+    scaleEncodedPayload: entry.payload, expiryFactory,
+  }),
+});
+const ALLOWANCE_REFRESH_MS = 3_600_000;
+let allowanceReadAt = 0;
+let allowanceReady = null; // the first read; it never rejects
+const readStatementAllowance = async ({ force = false } = {}) => {
+  if (!force && Date.now() - allowanceReadAt < 60_000) return;
+  allowanceReadAt = Date.now();
+  try {
+    const raw = await withTimeout(requestRpc("state_getStorage", [allowanceStorageKey(accountIdHex)]), queryTimeoutMs, "allowance read");
+    const allowance = decodeAllowance(raw);
+    if (statementBudget.setAllowance(allowance)) {
+      if (allowance) log("BOT_STATEMENT_ALLOWANCE", { ...allowance, statementCap: statementBudget.cap() });
+      else log("BOT_STATEMENT_ALLOWANCE_NONE");
+    }
+  } catch (e) {
+    // A node without state_getStorage: no budget, as before (480 KiB cap).
+    log("BOT_STATEMENT_ALLOWANCE_UNKNOWN", { error: String(e?.message ?? e) });
+  }
+};
+const budgetedSubmit = async ({ kind, peer = null, channel, topics, scaleEncodedPayload, expiryFactory: factory = expiryFactory, priority = peekPriority }) => {
+  if (allowanceReady) await allowanceReady;
+  const channelHex = norm(bytesToHex(channel));
+  const bytes = scaleEncodedPayload.length;
+  const release = await statementBudget.admit({ channel: channelHex, bytes, kind, peer, priority });
+  try {
+    const result = await submitBounded({ walletPair: wallet, channel, topics, scaleEncodedPayload, expiryFactory: factory });
+    if (result?.priority != null) {
+      statementBudget.record({ channel: channelHex, kind, peer, bytes, priority: result.priority, payload: scaleEncodedPayload, topics });
+    }
+    return result;
+  } catch (e) {
+    // Over the allowance after all: the allowance may have changed.
+    if (/accountFull|dataTooLarge|noAllowance/.test(String(e?.statementSubmitReason ?? e?.message ?? ""))) {
+      void readStatementAllowance({ force: true });
+    }
+    throw e;
+  } finally { release(); }
 };
 
 // ---------- session state (peerDevices preserved across rebuilds) ----------
@@ -1149,15 +1206,17 @@ const outbound = createOutboundLanes({
     const transport = forceIdentity || (entry.session.peerDevices?.length ?? 0) === 0
       ? entry.session.identitySession
       : entry.session;
-    await submitBounded({
-      walletPair: wallet,
+    await budgetedSubmit({
+      kind: "request",
+      peer: norm(peerHex),
       channel: transport.requestChannel,
       topics: [transport.ownSessionId],
       scaleEncodedPayload: payload,
-      expiryFactory,
     });
   },
   makeRequestId: makeAppUuid,
+  // A batch grows to a little under half the account's statement allowance.
+  maxPayloadBytes: () => statementBudget.cap(),
   // Liveness backstop: with messages queued behind an un-ACKed statement,
   // take the slot over after this long (a conformant app ACKs in seconds).
   ackGraceMs: numberEnv("BOT_OUTBOUND_ACK_GRACE_MS", 60_000, { min: 1000, max: 86_400_000 }),
@@ -1470,12 +1529,12 @@ const openChatRequest = async (peerHex, text) => {
   const today = chatRequestDayFromUnixSeconds(Math.floor(Date.now() / 1000));
   const topics = [chatRequestAllPeerStatementsTopic(peerAccount)];
   if (today != null) topics.push(chatRequestPaginationTopic(peerAccount, today));
-  await submitBounded({
-    walletPair: wallet,
+  await budgetedSubmit({
+    kind: "opener",
+    peer: norm(peerHex),
     channel: session.identitySession.outgoingRequestChannel,
     topics,
     scaleEncodedPayload: payload,
-    expiryFactory,
   });
 };
 const botInfoOpenerText = () => {
@@ -1544,8 +1603,9 @@ const groupsV2 = createGroupsV2({
     const key = await resolveIdentifierKey(peerHex);
     return key ? pairwiseSecret(identityPrivateKey, hexToBytes(key)) : null;
   },
-  submit: ({ topic, channel, data }) => submitBounded({
-    walletPair: wallet, channel, topics: [topic], scaleEncodedPayload: scaleEncodeBytes(data), expiryFactory: groupExpiry,
+  submit: ({ topic, channel, data }) => budgetedSubmit({
+    kind: "group", channel, topics: [topic], scaleEncodedPayload: scaleEncodeBytes(data),
+    expiryFactory: groupExpiry, priority: groupExpiry.peek,
   }),
   sendControl: sendGroupControl,
   // 0011 ruling 8: the same botInfo the bot sends in DMs rides its first
@@ -2860,6 +2920,8 @@ const snapshotState = () => ({
     k: c.key, p: c.peerHex, s: c.sender, i: c.identifierHex, t: c.ticketHex, u: c.wssUrl, m: c.messageId,
     at: c.at, n: c.attempts, nx: c.nextAt,
   })),
+  // Our statements still on the node (they outlive a restart), for the budget.
+  statements: statementBudget.snapshot(),
 });
 const greetedPeers = new Set(); // peers we've sent a first-contact greeting (once ever)
 const persist = () => { if (stateStore) stateStore.save(snapshotState()); };
@@ -3070,12 +3132,12 @@ const sendSessionAck = async (peerHex, requestId) => {
   const transport = (entry.session.peerDevices?.length ?? 0) === 0
     ? entry.session.identitySession
     : entry.session;
-  await submitBounded({
-    walletPair: wallet,
+  await budgetedSubmit({
+    kind: "ack",
+    peer: norm(peerHex),
     channel: transport.responseChannel,
     topics: [transport.ownSessionId],
     scaleEncodedPayload: payload,
-    expiryFactory,
   });
 };
 
@@ -3193,11 +3255,19 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   if (decoded?.kind === "response") {
     // The peer ACKed one of OUR request statements — frees the peer's
     // outbound lane slot (and, through it, unlocks live-reply edits).
-    outbound.onAck(norm(peerHex), decoded.requestId);
+    const freed = outbound.onAck(norm(peerHex), decoded.requestId);
+    if (freed) {
+      // Our ACKs on this session sit on the same topic as the reply the peer
+      // just ACKed: those sent before it have been read too.
+      statementBudget.markAcked(norm(peerHex), ["request"]);
+      statementBudget.markAcked(norm(peerHex), ["ack"], { before: freed.submittedAt });
+    }
     touchSession(peerHex);
     return "handled";
   }
   if (decoded?.kind !== "request") return "handled";
+  // The peer answers on the session: it has fetched our opener.
+  statementBudget.markAcked(norm(peerHex), ["opener"]);
   return ingestRequest(peerHex, decoded.requestId, decoded.messages ?? [], {
     groupOnly,
     senderAccountId,
@@ -4257,9 +4327,16 @@ const normalizeRestoredState = (raw) => {
     groups2: array(raw.groups2, 200),
     groupJoins: array(raw.groupJoins, 500),
     compactions: keysValid ? array(raw.compactions, 64) : [],
+    statements: array(raw.statements, 1024),
   };
 };
 const restored = normalizeRestoredState(rawStoredState);
+// The budget must know our statements and the allowance before the first
+// submit below (owed replies, greetings, heartbeats). Submits wait for this
+// first read; startup does not (signals are not handled yet).
+statementBudget.restore(restored?.statements ?? []);
+allowanceReady = readStatementAllowance({ force: true });
+setInterval(() => { void readStatementAllowance(); }, ALLOWANCE_REFRESH_MS).unref?.();
 // The runtime decides which persisted resume tokens are still valid (they're
 // scoped to the engine + the cwd they were captured in; see agent-runtime).
 agentRuntime?.noteRestoredAgent(restored?.agent ?? null);
@@ -4395,9 +4472,9 @@ if ((env.BOT_SUBSCRIBE ?? "1") !== "0") {
     handleStatements: (statements) => queueStatements(statements, buildWatch()),
     // The statement data field must arrive SCALE-framed (compact length +
     // bytes) — the node rejects a bare payload as undecodable.
-    submitHeartbeat: ({ id }) => submitBounded({
-      walletPair: wallet, channel: healthChannel, topics: [healthTopic],
-      scaleEncodedPayload: scaleEncodeBytes(enc.encode(id)), expiryFactory,
+    submitHeartbeat: ({ id }) => budgetedSubmit({
+      kind: "heartbeat", channel: healthChannel, topics: [healthTopic],
+      scaleEncodedPayload: scaleEncodeBytes(enc.encode(id)),
     }),
     healthFilter: { matchAll: [healthTopic] },
     isHealthStatement: (st) => (st.topics ?? []).some((t) => topicHex(t) === healthTopicHex),
@@ -4481,12 +4558,12 @@ if (greet) {
         const today = chatRequestDayFromUnixSeconds(Math.floor(Date.now() / 1000));
         const topics = [chatRequestAllPeerStatementsTopic(peerAccount)];
         if (today != null) topics.push(chatRequestPaginationTopic(peerAccount, today));
-        await submitBounded({
-          walletPair: wallet,
+        await budgetedSubmit({
+          kind: "opener",
+          peer: norm(peerHex),
           channel: session.identitySession.outgoingRequestChannel,
           topics,
           scaleEncodedPayload: payload,
-          expiryFactory,
         });
         greetedPeers.add(peerHex);
         persist();
