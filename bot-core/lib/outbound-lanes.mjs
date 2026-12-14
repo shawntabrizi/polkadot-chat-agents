@@ -32,7 +32,7 @@
 
 export const createOutboundLanes = ({
   encodeBatch,   // (peerHex, requestId, opaques, { forceIdentity }) -> payload bytes (throws if peer unknown)
-  submitPayload, // (peerHex, payload, { forceIdentity }) -> Promise<void>
+  submitPayload, // (peerHex, payload, { forceIdentity, requestId }) -> Promise<void>
   makeRequestId, // () -> string
   maxPayloadBytes = 480 * 1024, // statement cap in bytes, or a function: the budget sets it from the allowance
   maxExtensions = 8, // after this many in-slot replacements, wait for the ACK instead
@@ -174,7 +174,7 @@ export const createOutboundLanes = ({
         const newEntries = batch.entries.filter((e) => !extending || !prior.entries.includes(e));
         const droppedBySupersede = extending ? prior.entries.filter((e) => !batch.entries.includes(e)) : [];
         try {
-          await submitPayload(peerHex, batch.payload, { forceIdentity: batch.flag });
+          await submitPayload(peerHex, batch.payload, { forceIdentity: batch.flag, requestId: batch.requestId });
         } catch (e) {
           // Too big for the node: put the new messages back and pack smaller.
           // A lone message that cannot fit falls through and fails below.

@@ -140,7 +140,13 @@ mirrors the node's eviction before every submit:
 - A batch grows to 45% of `max_size` at most (23,040 bytes on mainnet).
 - A statement a peer still needs is protected: an unACKed reply or opener for
   24 h, and an ACK until the peer ACKs a later reply (both sit on the same
-  session topic), or 60 s.
+  session topic), or 60 s. The budget matches a peer's ACK by requestId, and
+  it saves its records, so an ACK after a restart still frees the reply.
+- The ingress heartbeat holds one slot for good. It replaces only itself, so
+  it never evicts a reply.
+- A refresh never crosses a newer submit on the same channel: it skips a
+  channel with a submit in flight, and a submit waits for a refresh of its
+  channel.
 - When the next submit would evict a protected statement, the bot first
   re-submits it ("refresh", `BOT_STATEMENT_REFRESHED`): the same data with a
   new, highest priority, so the node evicts free statements instead.
