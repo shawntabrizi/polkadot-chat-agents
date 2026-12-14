@@ -175,8 +175,9 @@ export const createStatementBudget = ({
 
   const waitForChange = (ms) => new Promise((resolve) => {
     const done = () => { clearTimeout(timer); waiters.delete(done); resolve(); };
+    // Not unref'd: a submit waiting here is pending work (at most its waitMs),
+    // and with only unref'd timers Node 22's test runner cancels the wait.
     const timer = setTimeout(done, ms);
-    timer.unref?.();
     waiters.add(done);
   });
 
