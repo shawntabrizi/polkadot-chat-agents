@@ -23,7 +23,10 @@
 //     `protectMs.ack` (the peer is online
 //     when we ACK, so it fetches the ACK within seconds; a peer that missed it
 //     resends, and a later ACK on the channel replaces it anyway)
-// Group statements, heartbeats and ACKed requests are free to go.
+//   - heartbeat: always. It holds one slot for good and replaces only itself,
+//     so once it is on the node it never evicts anything; it only waits (and,
+//     past its wait, takes a slot) when the account fills before the first one.
+// Group statements and ACKed requests are free to go.
 // When the next submit would evict a protected statement:
 //   1. If every protected statement and the new one fit the allowance
 //      together, re-submit ("refresh") the protected victims first: a refresh
@@ -57,7 +60,7 @@ export const statementCapFor = (allowance, ceiling = STATEMENT_PAYLOAD_CEILING) 
   allowance ? Math.max(1024, Math.min(ceiling, Math.floor(allowance.maxSize * 0.45))) : ceiling;
 
 const PROTECT_MS = Object.freeze({ ack: 60_000, request: 24 * 3_600_000, opener: 24 * 3_600_000 });
-const WAIT_MS = Object.freeze({ ack: 10_000, request: 30_000, opener: 30_000, group: 0, heartbeat: 0 });
+const WAIT_MS = Object.freeze({ ack: 10_000, request: 30_000, opener: 30_000, group: 0, heartbeat: 10_000 });
 const NEVER_EXPIRES = 0xffff_ffffn;
 const expirySecs = (priority) => priority >> 32n;
 
@@ -89,6 +92,7 @@ export const createStatementBudget = ({
   };
 
   const isProtected = (e) => {
+    if (e.kind === "heartbeat") return true;
     const age = now() - e.at;
     if (e.kind === "ack") return !e.acked && age < (protectMs.ack ?? PROTECT_MS.ack);
     if (e.kind === "request" || e.kind === "opener") {
@@ -130,7 +134,7 @@ export const createStatementBudget = ({
     const inflight = [...reservations.values()].filter((r) => r.channel !== channel);
     let size = inflight.reduce((n, r) => n + r.bytes, 0) + bytes;
     let count = inflight.length + 1;
-    const rank = (e) => (e.kind === "ack" ? 1 : 0);
+    const rank = (e) => (e.kind === "heartbeat" ? -1 : e.kind === "ack" ? 1 : 0);
     const candidates = [...entries.values()]
       .filter((e) => e.channel !== channel && isProtected(e) && e.payload && e.topics)
       .sort((a, b) => rank(a) - rank(b) || b.at - a.at || b.seq - a.seq);
@@ -171,21 +175,30 @@ export const createStatementBudget = ({
 
   const waitForChange = (ms) => new Promise((resolve) => {
     const done = () => { clearTimeout(timer); waiters.delete(done); resolve(); };
+    // Not unref'd: a submit waiting here is pending work (at most its waitMs),
+    // and with only unref'd timers Node 22's test runner cancels the wait.
     const timer = setTimeout(done, ms);
-    timer.unref?.();
     waiters.add(done);
   });
 
+  // A refresh re-sends OLD bytes. It must never cross a newer submit on the
+  // same channel, or the node would end up holding the old batch: skip a
+  // channel with a submit in flight, and make a submit to a channel being
+  // refreshed wait for the refresh (`refreshingChannels`, in admit).
+  const refreshingChannels = new Set();
+  const inFlight = (channel) => [...reservations.values()].some((r) => r.channel === channel);
   const refreshAll = async (blockers) => {
     for (const b of blockers) {
-      const current = entries.get(b.channel);
-      if (current !== b) continue; // replaced or acked meanwhile
-      const result = await refresh(b);
-      const priority = result?.priority != null ? BigInt(result.priority) : null;
-      if (priority != null && entries.get(b.channel) === b) {
-        entries.set(b.channel, { ...b, priority });
-      }
-      log("BOT_STATEMENT_REFRESHED", { kind: b.kind, peer: b.peer ?? null });
+      if (entries.get(b.channel) !== b || inFlight(b.channel)) continue; // replaced, acked, or being replaced
+      refreshingChannels.add(b.channel);
+      try {
+        const result = await refresh(b);
+        const priority = result?.priority != null ? BigInt(result.priority) : null;
+        if (priority != null && entries.get(b.channel) === b) {
+          entries.set(b.channel, { ...b, priority });
+        }
+        log("BOT_STATEMENT_REFRESHED", { kind: b.kind, peer: b.peer ?? null });
+      } finally { refreshingChannels.delete(b.channel); }
     }
   };
 
@@ -216,6 +229,8 @@ export const createStatementBudget = ({
       let rounds = 0;
       let warned = false;
       for (;;) {
+        // A refresh of this very channel is on its way: let it land first.
+        if (refreshingChannels.has(channel) && refreshing) { await refreshing; continue; }
         if (!allowance) return () => {};
         // A function is read each round: a refresh raises the priorities in play.
         const plan = simulate(channel, bytes, typeof priority === "function" ? priority() : priority);
@@ -263,7 +278,7 @@ export const createStatementBudget = ({
     },
 
     /** A submit succeeded: apply the node's eviction, then hold the new statement. */
-    record({ channel, kind, peer = null, bytes, priority, payload = null, topics = null }) {
+    record({ channel, kind, peer = null, bytes, priority, payload = null, topics = null, requestId = null }) {
       const p = BigInt(priority);
       if (allowance) {
         const plan = simulate(channel, bytes, p);
@@ -272,9 +287,10 @@ export const createStatementBudget = ({
           if (isProtected(e)) log("BOT_STATEMENT_EVICTED", { kind: e.kind, peer: e.peer ?? null, ageMs: now() - e.at });
         }
       }
-      const keep = (kind === "request" || kind === "opener" || kind === "ack") && payload && topics;
+      const keep = (kind === "request" || kind === "opener" || kind === "ack" || kind === "heartbeat") && payload && topics;
       entries.set(channel, {
         channel, kind, peer, bytes, priority: p, at: now(), seq: nextSeq++, acked: false,
+        ...(requestId ? { requestId: String(requestId) } : {}),
         ...(keep ? { payload, topics } : {}),
       });
       wake();
@@ -296,6 +312,24 @@ export const createStatementBudget = ({
       return changed;
     },
 
+    /**
+     * The peer ACKed one of our request statements by its requestId. Frees
+     * that statement and our ACKs to the peer sent before it (the peer read
+     * them from the same session topic). Works after a restart, unlike the
+     * lane's in-memory slot. Returns whether a statement matched.
+     */
+    ackRequest(peer, requestId) {
+      for (const e of entries.values()) {
+        if (e.peer === peer && e.kind === "request" && e.requestId === String(requestId)) {
+          const before = e.at;
+          this.markAcked(peer, ["request"], { before });
+          this.markAcked(peer, ["ack"], { before });
+          return true;
+        }
+      }
+      return false;
+    },
+
     status() {
       pruneExpired();
       const list = [...entries.values()];
@@ -310,7 +344,9 @@ export const createStatementBudget = ({
     snapshot() {
       return [...entries.values()].map((e) => ({
         c: e.channel, k: e.kind, p: e.peer, b: e.bytes, pr: e.priority.toString(), at: e.at, a: e.acked ? 1 : 0,
-        ...(e.payload ? { d: Buffer.from(e.payload).toString("hex"), t: e.topics.map((t) => Buffer.from(t).toString("hex")) } : {}),
+        ...(e.requestId ? { r: e.requestId } : {}),
+        // Only a statement that may still need a refresh keeps its bytes.
+        ...(e.payload && isProtected(e) ? { d: Buffer.from(e.payload).toString("hex"), t: e.topics.map((t) => Buffer.from(t).toString("hex")) } : {}),
       }));
     },
 
@@ -323,6 +359,7 @@ export const createStatementBudget = ({
         entries.set(r.c, {
           channel: r.c, kind: r.k, peer: typeof r.p === "string" ? r.p : null, bytes: r.b, priority,
           at: Number.isFinite(r.at) ? r.at : now(), seq: nextSeq++, acked: r.a === 1,
+          ...(typeof r.r === "string" ? { requestId: r.r } : {}),
           ...(typeof r.d === "string" && Array.isArray(r.t)
             ? { payload: new Uint8Array(Buffer.from(r.d, "hex")), topics: r.t.map((t) => new Uint8Array(Buffer.from(String(t), "hex"))) }
             : {}),

@@ -1857,6 +1857,34 @@ describe("transport e2e", { concurrency: 8 }, () => {
     }
   });
 
+  // Review fix 4: the ACK of the carrying request fails after the reference
+  // was journaled. The peer's resend dedups to nothing, so the expansion must
+  // start anyway, not wait for an unrelated compaction or a restart.
+  test("compacted messages: expanded even when the ACK of the carrying request fails", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0", BOT_QUERY_TIMEOUT_MS: "1500" } });
+    try {
+      const hop = node.daemon.hop;
+      const alice = await startPersona(node);
+      await alice.open("ack-fail opener");
+      await alice.reply((m) => textOf(m) === "Echo: ack-fail opener");
+      const ref = hop.putCompaction(encodeCompactionBatch([
+        encodeOpaqueTextMessage({ messageId: "ACKFAIL-1", timestamp: Date.now(), text: "after a failed ack" }),
+      ]));
+      // The bot's next submit is that ACK: the node keeps it, but answers too late.
+      node.daemon.node.faults.delaySubmitReply({ signer: BOT_ACCOUNT, ms: 4000, count: 1 });
+      await alice.sendRaw(remoteMessage(encodeOpaqueCompactedMessagesMessage({ messageId: "ACKFAIL-REF", ...ref })));
+      await bot.waitFor((e) => e.event === "BOT_SESSION_ACK_FAILED", { label: "the failed ACK" });
+      await alice.reply((m) => textOf(m) === "Echo: after a failed ack", { timeoutMs: 15_000, label: "the compacted message answered" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_COMPACTION_EXPANDED").length, 1);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   // The reference is the only copy of the compacted messages once the
   // carrying request is ACKed: it must survive a crash before the expansion.
   test("compacted messages: a reference journaled before kill -9 is expanded after the restart", async () => {

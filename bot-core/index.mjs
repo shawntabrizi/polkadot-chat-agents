@@ -891,7 +891,7 @@ const readStatementAllowance = async ({ force = false } = {}) => {
     log("BOT_STATEMENT_ALLOWANCE_UNKNOWN", { error: String(e?.message ?? e) });
   }
 };
-const budgetedSubmit = async ({ kind, peer = null, channel, topics, scaleEncodedPayload, expiryFactory: factory = expiryFactory, priority = peekPriority }) => {
+const budgetedSubmit = async ({ kind, peer = null, requestId = null, channel, topics, scaleEncodedPayload, expiryFactory: factory = expiryFactory, priority = peekPriority }) => {
   if (allowanceReady) await allowanceReady;
   const channelHex = norm(bytesToHex(channel));
   const bytes = scaleEncodedPayload.length;
@@ -899,7 +899,10 @@ const budgetedSubmit = async ({ kind, peer = null, channel, topics, scaleEncoded
   try {
     const result = await submitBounded({ walletPair: wallet, channel, topics, scaleEncodedPayload, expiryFactory: factory });
     if (result?.priority != null) {
-      statementBudget.record({ channel: channelHex, kind, peer, bytes, priority: result.priority, payload: scaleEncodedPayload, topics });
+      statementBudget.record({ channel: channelHex, kind, peer, bytes, priority: result.priority, payload: scaleEncodedPayload, topics, requestId });
+      // Debounced (1 s): the statements outlive a restart, so must the record.
+      // (persist is defined further down; no submit runs before it exists.)
+      persist();
     }
     return result;
   } catch (e) {
@@ -1200,7 +1203,7 @@ const outbound = createOutboundLanes({
     if (entry == null) throw new Error("no active session for peer");
     return encodeSessionRequestPayload(entry.session, requestId, opaques, forceIdentity ? { forceIdentity: true } : {});
   },
-  submitPayload: async (peerHex, payload, { forceIdentity }) => {
+  submitPayload: async (peerHex, payload, { forceIdentity, requestId }) => {
     const entry = sessions.get(norm(peerHex));
     if (entry == null) throw new Error("no active session for peer");
     const transport = forceIdentity || (entry.session.peerDevices?.length ?? 0) === 0
@@ -1208,6 +1211,7 @@ const outbound = createOutboundLanes({
       : entry.session;
     await budgetedSubmit({
       kind: "request",
+      requestId,
       peer: norm(peerHex),
       channel: transport.requestChannel,
       topics: [transport.ownSessionId],
@@ -3255,13 +3259,11 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   if (decoded?.kind === "response") {
     // The peer ACKed one of OUR request statements — frees the peer's
     // outbound lane slot (and, through it, unlocks live-reply edits).
-    const freed = outbound.onAck(norm(peerHex), decoded.requestId);
-    if (freed) {
-      // Our ACKs on this session sit on the same topic as the reply the peer
-      // just ACKed: those sent before it have been read too.
-      statementBudget.markAcked(norm(peerHex), ["request"]);
-      statementBudget.markAcked(norm(peerHex), ["ack"], { before: freed.submittedAt });
-    }
+    outbound.onAck(norm(peerHex), decoded.requestId);
+    // By requestId, so it also frees a reply sent before a restart (the lane
+    // slot is not persisted). Our ACKs on this session sent before that reply
+    // sit on the same topic, so the peer has read them too.
+    statementBudget.ackRequest(norm(peerHex), decoded.requestId);
     touchSession(peerHex);
     return "handled";
   }
@@ -3627,6 +3629,10 @@ const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAc
   try { await ack(); }
   catch (e) {
     log("BOT_SESSION_ACK_FAILED", { to: peerHex, error: String(e?.message ?? e) });
+    // The references are journaled: expand them now. The peer's resend only
+    // retries the ACK — dedup leaves it nothing to queue, so nothing else
+    // would start the queue.
+    if (compacted.length) compactionQueue.start();
     return "deferred";
   }
   touchSession(peerHex);
