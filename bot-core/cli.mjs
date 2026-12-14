@@ -23,10 +23,11 @@ import {
   ss58Address,
   ss58Decode,
 } from "@polkadot-labs/hdkd-helpers";
-import { paseoPeopleNext, productsDevnetPeople } from "./lib/descriptors.mjs";
+import { peopleDescriptorFor } from "./lib/descriptors.mjs";
 import {
   DEFAULT_NETWORK_PROFILE,
   PASEO,
+  POLKADOT,
   PRODUCTS_DEVNET,
   SANDBOX,
   configuredNetworkProfile,
@@ -119,7 +120,7 @@ async function withDirectory(config, fn) {
   // never covers the metadata download (a minute from the public nodes,
   // once per runtime upgrade — cached after that).
   const client = createChainClient(endpoints, { onMetadataMiss: () => note("Downloading the network's metadata (one time after a network update, up to a minute)…") });
-  const descriptor = config.networkProfile === PASEO.id ? paseoPeopleNext : productsDevnetPeople;
+  const descriptor = peopleDescriptorFor(config.networkProfile);
   // DotNS lives on Asset Hub: its client opens on the first name lookup only.
   const assetHubEndpoints = configuredNetworkProfile(config.networkProfile)?.assetHubEndpoints ?? [];
   let assetHub = null;
@@ -168,7 +169,9 @@ const FILE_DELIVERY_PROFILES = Object.freeze({
     allowedNodes: Object.freeze(PASEO.bulletin.hopEndpoints.map((endpoint) => new URL(endpoint).hostname)),
   }),
 });
-const NAMED_NETWORK_IDS = Object.freeze([...Object.keys(FILE_DELIVERY_PROFILES), SANDBOX.id]);
+// Polkadot has no file delivery here: Bulletin storage on mainnet is not a
+// faucet grant. The bot still receives files and compacted messages.
+const NAMED_NETWORK_IDS = Object.freeze([...Object.keys(FILE_DELIVERY_PROFILES), POLKADOT.id, SANDBOX.id]);
 // Where a running local sandbox (`pcs up`) says it is: --sandbox-url, then
 // PCA_SANDBOX_URL, then the daemon.json `pcs up` writes, then its default port.
 const SANDBOX_DAEMON_FILE = path.join(os.homedir(), ".pca", "sandbox", "default", "daemon.json");
@@ -320,7 +323,7 @@ const saveSecret = (name, secret) => {
 
 function usesAutomaticIdentityRegistration(config) {
   const profile = configuredNetworkProfile(config.networkProfile);
-  if (profile?.identityRegistrationAuth !== "client-proof") return false;
+  if (profile?.identityRegistrationAuth !== "client-proof" && profile?.identityRegistrationAuth !== "voucher") return false;
   try { return new URL(config.backendUrl).href === new URL(profile.identityBackendUrl).href; }
   catch { return false; }
 }
@@ -1301,6 +1304,8 @@ async function identitySessionFor(name, config, secret) {
       mnemonic: secret.mnemonic,
       accessToken: process.env.PCA_IDENTITY_TOKEN,
       enrollmentVoucher: process.env.PCA_IDENTITY_VOUCHER,
+      // A hard-mode service (Polkadot) refuses the key proof: go straight to the voucher.
+      voucherOnly: configuredNetworkProfile(config.networkProfile)?.identityRegistrationAuth === "voucher",
       savedSession: secret.identityRegistrationSession,
       persistSession: (session) => {
         secret.identityRegistrationSession = session;

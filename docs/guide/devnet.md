@@ -225,3 +225,21 @@ when it stops waiting; `pca register <name>` waits again later.
 For the exact environment variables and endpoints, see
 [Configuration](/reference/configuration). For live-network contributor checks,
 see [Testing without a phone](/guide/testing#products-devnet-registration).
+
+## Use Polkadot
+
+`--network polkadot` targets Polkadot mainnet, where the released Polkadot app
+runs. Endpoints come from PCF's production stack
+(`Polkadot-Community-Foundation/trinity-stack-polkadot`, `model.json`).
+
+- The identity service checks app attestation in hard mode, so a bot's key
+  proof alone is refused. Set `PCA_IDENTITY_VOUCHER` to an enrollment voucher
+  from the service's operator before `pca create` or `pca register`. Each
+  voucher works once.
+- The claim is signed in the mainnet signing context and carries the DotNS
+  reservation, as on Paseo. The bot counts as registered only once DotNS lists
+  it.
+- A lite person gets 15 statements and 50 KiB of statement allowance on
+  mainnet, much less than the testnets grant.
+- The bot receives files and compacted messages from the profile's HOP nodes.
+  Sending files is off: Bulletin storage on mainnet is not a faucet grant.
