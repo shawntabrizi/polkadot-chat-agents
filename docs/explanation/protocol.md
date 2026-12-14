@@ -156,6 +156,12 @@ mirrors the node's eviction before every submit:
   rest (`BOT_STATEMENT_BUDGET_EVICTS`, `BOT_STATEMENT_EVICTED`).
 - A group statement has a real expiry, so its priority is below every 1:1
   statement: it never pushes a 1:1 statement out, and it is the first to go.
+  A 1:1 statement never expires and is replaced only by a higher priority, so
+  once 1:1 chats fill `max_count` (about seven peers on mainnet) the node
+  refuses every group statement (`accountFull`). This is the spec 0011 rule,
+  kept on purpose (2026-12-14). The bot then logs `BOT_GROUP2_ACCOUNT_FULL`
+  and tells the group's owner and admins by DM, at most once per group every
+  6 h (`BOT_GROUP_FULL_TEXT`). Direct messages keep working.
 - A batch the node refuses for size is split and sent again
   (`BOT_OUTBOUND_SPLIT`).
 
