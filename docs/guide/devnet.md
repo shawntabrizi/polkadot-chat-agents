@@ -212,6 +212,11 @@ wallet-key authentication. Two things differ from Devnet:
 - A Paseo claim also asks the service to reserve the name on Asset Hub's dotNS
   gateway. The app's username search lists only reserved names, and the app
   doesn't show chats from senders it can't find.
+- On Paseo a bot counts as registered only when DotNS lists it with a chat
+  key (`DotnsGateway.AccountNames` on Asset Hub). The app looks peers up
+  there alone. `pca info` shows a bot that the People chain holds but DotNS
+  does not as hidden. `pca register <name> --again` claims it again with the
+  same number, and that claim carries the DotNS reservation.
 
 On either network the identity service may put a claim in a queue. `pca`
 follows the queue within `--wait` and says so if the claim is still queued

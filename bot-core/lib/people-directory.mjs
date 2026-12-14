@@ -7,6 +7,11 @@
 //                                   container (65 bytes, 0x-hex) or null
 //   usernameOwner(name)          -> the account (0x-hex) that owns a username,
 //                                   or null
+//   dotnsName(accountHex)        -> optional: the account's DotNS name on Asset Hub
+//                                   (`DotnsGateway.AccountNames`), { label,
+//                                   chatKey } or null. Present only where the
+//                                   network has DotNS; the app finds a peer
+//                                   only through it
 //   signingContext()             -> the 32 bytes the People runtime prefixes to
 //                                   a message before it checks an account's
 //                                   signature (`PeopleLite.SigningContext`),
@@ -61,6 +66,26 @@ const binaryBytes = (value) => {
   if (typeof value === "string" && /^0x([0-9a-f]{2})*$/i.test(value)) return hexToBytes(value);
   return null;
 };
+
+/**
+ * The `dotnsName` read: `DotnsGateway.AccountNames` through an Asset Hub api
+ * (papi unsafe api: no descriptors are vendored for Asset Hub). The app reads
+ * the lite entry's chat key (`liteChatKey`) and shows the full label first,
+ * the lite label otherwise; an entry without a chat key cannot be messaged.
+ */
+export function createDotnsNameReader(assetHubApi, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  if (assetHubApi?.query?.DotnsGateway?.AccountNames == null) throw new Error("createDotnsNameReader needs an Asset Hub api with DotnsGateway");
+  return async (accountHex) => {
+    const address = ss58Address(hexToBytes(accountHex), 42);
+    const record = await withTimeout(assetHubApi.query.DotnsGateway.AccountNames.getValue(address), timeoutMs, "DotNS name lookup");
+    const lite = record?.lite ?? null;
+    const full = record?.full ?? null;
+    const chat = lite?.chat ?? full?.chat ?? null;
+    const label = binaryText(full?.label) ?? binaryText(lite?.label);
+    if (label == null || chat == null) return null;
+    return { label, chatKey: normHex(binaryHex(chat)) };
+  };
+}
 
 /** A `Consumers` value in the shape the read contract promises. */
 export function decodeConsumer(accountHex, value) {
@@ -168,8 +193,18 @@ export function createSandboxDirectory(url, { timeoutMs = DEFAULT_TIMEOUT_MS } =
  * where `renamed` says the chain's username differs from the one given
  * (a re-registration made elsewhere). A transport failure throws.
  */
+// `findable` is false when the network has DotNS and it does not list the
+// account (the app cannot find the bot), true when it does, and null where
+// the network has no DotNS.
 export async function registrationOnChain(directory, { account, username = null }) {
   const consumer = await directory.consumerOf(account);
   if (!consumer) return { onChain: false };
-  return { onChain: true, ...consumer, renamed: username != null && consumer.username != null && consumer.username !== username };
+  const dotns = typeof directory.dotnsName === "function" ? await directory.dotnsName(account) : undefined;
+  return {
+    onChain: true,
+    ...consumer,
+    renamed: username != null && consumer.username != null && consumer.username !== username,
+    findable: dotns === undefined ? null : dotns != null,
+    ...(dotns ? { dotnsLabel: dotns.label } : {}),
+  };
 }

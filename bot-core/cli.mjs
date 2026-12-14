@@ -33,7 +33,7 @@ import {
   peopleEndpointsFor,
 } from "./lib/network-config.mjs";
 import { awaitRuntime, createChainClient } from "./lib/chain-client.mjs";
-import { createChainDirectory, createSandboxDirectory, registrationOnChain } from "./lib/people-directory.mjs";
+import { createChainDirectory, createDotnsNameReader, createSandboxDirectory, registrationOnChain } from "./lib/people-directory.mjs";
 import { deriveSr25519PairFromSeed } from "./vendor/lib/wallet-keys.mjs";
 import {
   deriveX25519PrivateKey,
@@ -120,10 +120,25 @@ async function withDirectory(config, fn) {
   // once per runtime upgrade — cached after that).
   const client = createChainClient(endpoints, { onMetadataMiss: () => note("Downloading the network's metadata (one time after a network update, up to a minute)…") });
   const descriptor = config.networkProfile === PASEO.id ? paseoPeopleNext : productsDevnetPeople;
+  // DotNS lives on Asset Hub: its client opens on the first name lookup only.
+  const assetHubEndpoints = configuredNetworkProfile(config.networkProfile)?.assetHubEndpoints ?? [];
+  let assetHub = null;
+  let readName = null;
   try {
     await awaitRuntime(client);
-    return await fn(createChainDirectory(client.getTypedApi(descriptor)));
-  } finally { client.destroy(); }
+    const directory = createChainDirectory(client.getTypedApi(descriptor));
+    if (assetHubEndpoints.length) {
+      directory.dotnsName = async (accountHex) => {
+        if (!readName) {
+          assetHub = createChainClient(assetHubEndpoints, { onMetadataMiss: () => note("Downloading Asset Hub's metadata (one time after a network update, up to a minute)…") });
+          await awaitRuntime(assetHub);
+          readName = createDotnsNameReader(assetHub.getUnsafeApi());
+        }
+        return readName(accountHex);
+      };
+    }
+    return await fn(directory);
+  } finally { client.destroy(); assetHub?.destroy(); }
 }
 
 // Bots live in a stable per-user location so `pca list` finds them regardless of
@@ -1392,7 +1407,9 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
   }
   if (result.outcome === "refused") {
     warn(`The identity backend refused to register ${config.username} again: ${result.detail}`);
-    note("The chain has no record of this bot, and the backend did not take a new claim for it.");
+    note(result.missingDotns
+      ? "The chain has this bot, but DotNS does not list it, and the backend did not take a claim to reserve its name."
+      : "The chain has no record of this bot, and the backend did not take a new claim for it.");
     if (result.registrationOutcome === "PAYMENT_REQUIRED") note("Retrying won't change this answer. The network's identity service decides which accounts get a free username.");
     else note(`Retry later, or pick a number:  pca register ${name} --again --digits <NN>`);
     return "failed";
@@ -1405,6 +1422,7 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
     delete secret.identityRegistrationSession;
     saveSecret(name, secret);
   }
+  if (result.missingDotns) note("The chain had this bot, but DotNS did not list it, so the Polkadot app could not find it. The new claim asks the backend to reserve its name on DotNS.");
   if (result.refusedDigits) note(`The backend refused the old number (${result.refusedDigits}) and assigned a new one.`);
   if (result.renamed) warn(`The backend assigned ${result.username}; ${previous} is no longer this bot's name. Tell its contacts.`);
   else ok(`Claimed ${result.username} again.`);
@@ -1623,6 +1641,7 @@ async function chainRegistration(name, cfg) {
     found = await withDirectory(cfg, (directory) => registrationOnChain(directory, { account: cfg.account, username: cfg.username }));
   } catch { return { state: "unreachable", username: cfg.username }; }
   if (!found.onChain) return { state: cfg.registered ? "gone" : "pending", username: cfg.username };
+  if (found.findable === false) return { state: "hidden", username: cfg.username };
   if (!cfg.registered) { cfg.registered = true; saveConfig(name, cfg); }
   return { state: "live", username: found.username ?? cfg.username, renamed: found.renamed };
 }
@@ -1630,6 +1649,7 @@ async function chainRegistration(name, cfg) {
 const chainStatusLine = (name, chain) => (
   chain.state === "live" ? c("live — people can message it", "32")
   : chain.state === "gone" ? c(`gone from the chain — the network forgot this registration (a migration or reset). Re-register:  pca register ${name} --again`, "31")
+  : chain.state === "hidden" ? c(`on the People chain, but the Polkadot app can't find it: DotNS has no name for it. Fix:  pca register ${name} --again`, "31")
   : chain.state === "unreachable" ? c("can't reach the network right now (try again)", "31")
   : chain.state === "unregistered" ? c(`not registered — run: pca register ${name}`, "33")
   : c(`username claimed, confirmation pending — check again or run: pca register ${name}`, "33"));

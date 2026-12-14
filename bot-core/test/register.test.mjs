@@ -656,3 +656,50 @@ test("searchUsernames answers a 402 with a solved single-use puzzle and a 429 wi
   await assert.rejects(searchUsernames({ backendUrl: "https://identity.example.test", prefix: "x", fetchImpl: always, sleep: async (ms) => capped.push(ms) }), /rate limited: Rate limit exceeded/);
   assert.deepEqual(capped, [30_000], "a long Retry-After is capped, and a second 429 is the caller's to handle");
 });
+
+// On a network with DotNS, attested is not enough: the app looks peers up in
+// DotNS alone, so a bot without a DotNS name cannot be found or messaged.
+test("waitForAttestation waits for DotNS to list the bot where the directory reads DotNS", async () => {
+  let t = 0;
+  const now = () => t;
+  const sleep = async (ms) => { t += ms; };
+  let listedAt = 15_000;
+  const directory = {
+    identifierKeyFor: async () => `0x00${"44".repeat(32)}${"00".repeat(32)}`,
+    dotnsName: async () => (t >= listedAt ? { label: "mybot.70", chatKey: "0x00" } : null),
+  };
+  assert.equal(await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 60_000, pollMs: 5_000, now, sleep }), true);
+  assert.ok(t >= 15_000, "returned only once DotNS listed it");
+  t = 0; listedAt = Infinity;
+  assert.equal(await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now, sleep }), false, "never listed: not confirmed");
+  t = 0;
+  const noDotns = { identifierKeyFor: directory.identifierKeyFor };
+  assert.equal(await waitForAttestation(noDotns, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now, sleep }), true, "no DotNS reader: attested is enough");
+});
+
+test("reregisterIdentity claims again, with the same number, a bot that is attested but not in DotNS", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-reregister-dotns-"));
+  const helper = fakeProofHelper(temp);
+  const mnemonic = generateMnemonic(128);
+  const { account } = deriveIdentityKeys(mnemonic);
+  const claims = [];
+  const fetchImpl = async (url, options) => {
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${"33".repeat(32)}` }), { status: 200 });
+    claims.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ username: "oldbot.42" }), { status: 202 });
+  };
+  const context = new Uint8Array(32).fill(7);
+  const attested = { identifierKeyFor: async () => `0x00${"44".repeat(32)}${"00".repeat(32)}`, signingContext: async () => context };
+  try {
+    const listed = await reregisterIdentity({ mnemonic, username: "oldbot.42", backendUrl: "https://identity.example.test", directory: { ...attested, dotnsName: async () => ({ label: "oldbot.42", chatKey: "0x00" }) }, bandersnatchBin: helper, fetchImpl });
+    assert.equal(listed.outcome, "on-chain");
+    assert.equal(claims.length, 0);
+    const hidden = await reregisterIdentity({ mnemonic, username: "oldbot.42", newNumber: true, backendUrl: "https://identity.example.test", directory: { ...attested, dotnsName: async () => null }, bandersnatchBin: helper, fetchImpl });
+    assert.equal(hidden.outcome, "claimed");
+    assert.equal(hidden.missingDotns, true);
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].preferredDigits, "42", "keeps its number even with --new-number: the name is already on People");
+    assert.ok(claims[0].dotns?.signature, "the claim carries the dotNS reservation");
+    assert.equal(account.length, 66);
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { Binary } from "polkadot-api";
 import { ss58Address } from "@polkadot-labs/hdkd-helpers";
-import { createChainDirectory, createSandboxDirectory, decodeConsumer, registrationOnChain } from "../lib/people-directory.mjs";
+import { createChainDirectory, createDotnsNameReader, createSandboxDirectory, decodeConsumer, registrationOnChain } from "../lib/people-directory.mjs";
 
 const ACCOUNT = `0x${"ab".repeat(32)}`;
 const CONTAINER = `0x00${"cd".repeat(32)}${"00".repeat(32)}`;
@@ -109,4 +109,34 @@ test("registrationOnChain: on the chain, gone, renamed elsewhere, and unreachabl
   assert.deepEqual([renamed.onChain, renamed.username, renamed.renamed], [true, "macbot.42", true]);
   assert.equal((await registrationOnChain(holding({ account: ACCOUNT, username: "macbot.19", identifierKey: CONTAINER, credibility: null }), { account: ACCOUNT })).renamed, false, "no local username: nothing to compare");
   await assert.rejects(registrationOnChain({ consumerOf: async () => { throw new Error("socket closed"); } }, { account: ACCOUNT }), /socket closed/, "a transport failure is not 'gone'");
+});
+
+// The app finds a peer only through DotnsGateway.AccountNames on Asset Hub.
+// Shape as papi's unsafe api returns it on Paseo Next (2026-12-14): the key
+// is an SS58 address, labels are bytes, chat keys are Binary.
+test("the DotNS reader: full label first, lite otherwise, null without a chat key or an entry", async () => {
+  const account = `0x${"ab".repeat(32)}`;
+  const chat = `0x00${"cd".repeat(32)}${"00".repeat(32)}`;
+  const records = new Map();
+  const api = { query: { DotnsGateway: { AccountNames: { getValue: async (address) => records.get(address) } } } };
+  const read = createDotnsNameReader(api);
+  const key = ss58Address(Uint8Array.from(Buffer.from("ab".repeat(32), "hex")), 42);
+  assert.equal(await read(account), null, "no entry");
+  records.set(key, { lite: { label: new TextEncoder().encode("mybot.70"), chat: Binary.fromHex(chat) } });
+  assert.deepEqual(await read(account), { label: "mybot.70", chatKey: chat });
+  records.set(key, { lite: { label: new TextEncoder().encode("mybot.70"), chat: Binary.fromHex(chat) }, full: { label: new TextEncoder().encode("mybot"), chat: undefined } });
+  assert.deepEqual(await read(account), { label: "mybot", chatKey: chat }, "the full label, the lite chat key");
+  records.set(key, { lite: { label: new TextEncoder().encode("mybot.70"), chat: undefined } });
+  assert.equal(await read(account), null, "a name without a chat key cannot be messaged");
+  assert.throws(() => createDotnsNameReader({ query: {} }), /DotnsGateway/);
+});
+
+test("registrationOnChain reports whether DotNS lists the bot, and null where the network has no DotNS", async () => {
+  const consumer = { account: "0x01", username: "mybot.70", identifierKey: "0x00", credibility: null };
+  const base = { consumerOf: async () => consumer };
+  assert.equal((await registrationOnChain(base, { account: "0x01" })).findable, null);
+  const hidden = await registrationOnChain({ ...base, dotnsName: async () => null }, { account: "0x01" });
+  assert.equal(hidden.findable, false);
+  const listed = await registrationOnChain({ ...base, dotnsName: async () => ({ label: "mybot.70", chatKey: "0x00" }) }, { account: "0x01" });
+  assert.deepEqual([listed.findable, listed.dotnsLabel], [true, "mybot.70"]);
 });

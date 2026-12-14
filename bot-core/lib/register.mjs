@@ -565,7 +565,9 @@ export async function registerIdentity({
   // accepted there on 2026-12-12. The backend reads each chain's constant
   // separately and its source allows them to differ; if they ever do, read
   // the Asset Hub constant here. A reservation stays valid for the gateway's
-  // MaxValiditySeconds (259200 s) after `signedAt`.
+  // MaxValiditySeconds after `signedAt`: 259200 s on Paseo Next,
+  // but 3600 s on Polkadot, where a claim queued for over an hour may
+  // reach the attester with an expired reservation.
   if (context) {
     const signedAt = Math.floor(now() / 1000);
     payload.dotns = {
@@ -633,7 +635,11 @@ export async function registerIdentity({
 export async function reregisterIdentity({ mnemonic, username, digits = null, newNumber = false, backendUrl, directory, bandersnatchBin = null, identityToken = null, fetchImpl = fetch }) {
   const { account } = deriveIdentityKeys(mnemonic);
   const onChain = await directory.identifierKeyFor(account);
-  if (onChain != null) return { outcome: "on-chain", account, username };
+  // On a network with DotNS, an attested account is done only once DotNS
+  // lists it: the app looks peers up there alone. A bot attested before
+  // claims carried a dotNS reservation is claimed again, keeping its number.
+  const hidden = onChain != null && await isHiddenFromApp(directory, account);
+  if (onChain != null && !hidden) return { outcome: "on-chain", account, username };
   const { base, digits: current } = normalizeUsername(username);
   const signingContext = typeof directory.signingContext === "function" ? await directory.signingContext() : null;
   const claim = async (wanted) => {
@@ -645,6 +651,7 @@ export async function reregisterIdentity({ mnemonic, username, digits = null, ne
       return { outcome: "refused", account, username, status: error.status, detail: error.message, registrationOutcome: error.registrationOutcome ?? null };
     }
   };
+  if (hidden) return { ...(await claim(digits ?? current)), missingDotns: true };
   const first = await claim(newNumber ? null : digits ?? current);
   // The old number was refused (409) and nothing pinned it: let the backend assign one.
   if (first.outcome === "refused" && first.status === 409 && digits == null && !newNumber && current != null) {
@@ -704,8 +711,16 @@ export async function registrationQueueStanding({ backendUrl, identityToken, fet
   return { queued: true, ...standing };
 }
 
+// True when the directory has a DotNS reader and DotNS does not list the
+// account: attested on People, yet the app cannot find it.
+async function isHiddenFromApp(directory, accountHex) {
+  if (typeof directory.dotnsName !== "function") return false;
+  return (await directory.dotnsName(accountHex)) == null;
+}
+
 // Poll the directory (lib/people-directory.mjs) until the bot's identifier key
-// is published (attested on chain, or registered in the sandbox). Resolves
+// is published (attested on chain, or registered in the sandbox) and, where
+// the directory reads DotNS, until DotNS lists the bot. Resolves
 // true once it is, false at the deadline.
 //
 // With `queue` ({ backendUrl, identityToken, fetchImpl }, for a claim the
@@ -735,7 +750,13 @@ export async function waitForAttestation(directory, accountHex, {
   for (;;) {
     let identifierKey = null;
     try { identifierKey = await withTimeout(directory.identifierKeyFor(accountHex), pollMs, "attestation check"); } catch { /* transient or timed out */ }
-    if (identifierKey != null) return true;
+    if (identifierKey != null) {
+      // Where the network has DotNS, the bot is reachable only once DotNS
+      // lists it too (the attester reserves the name in a separate call).
+      let listed = true;
+      try { listed = !(await withTimeout(isHiddenFromApp(directory, accountHex), pollMs, "DotNS check")); } catch { listed = false; }
+      if (listed) return true;
+    }
     if (now() >= deadline) return false;
     let delay = pollMs;
     if (queued) {
