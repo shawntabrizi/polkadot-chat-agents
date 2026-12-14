@@ -91,6 +91,7 @@ import { buttonPressText, createSentButtons } from "./lib/button-presses.mjs";
 import { createBotInfoSent, createPeerBotInfo, defaultBotInfo, loadBotInfo } from "./lib/bot-info.mjs";
 import { createGroups, groupSessionKey } from "./lib/groups.mjs";
 import { createGroupsV2 } from "./lib/groups-v2.mjs";
+import { createGroupFullNotice, DEFAULT_GROUP_FULL_TEXT } from "./lib/group-full-notice.mjs";
 import { createGroupAdmin, isGroupAdminCommand } from "./lib/group-admin.mjs";
 import { groupExpiryFactory, pairwiseSecret } from "./lib/group-keys.mjs";
 import { createWorkspaces } from "./lib/workspaces.mjs";
@@ -1685,8 +1686,17 @@ const flushGroupV2 = async (groupId) => {
   } catch (error) {
     log("BOT_GROUP2_SEND_FAILED", { group: groupId, error: String(error?.message ?? error) });
     for (const w of waiters) w.reject(error);
+    // A full account refuses group statements for good: tell the admins.
+    void groupFullNotice.onFailure(groupsV2.get(groupId), error);
   }
 };
+// lib/group-full-notice.mjs: why groups can stop on a small allowance.
+const groupFullNotice = createGroupFullNotice({
+  selfHex: accountIdHex,
+  notify: (peerHex, text) => sendText(peerHex, text),
+  text: env.BOT_GROUP_FULL_TEXT ?? DEFAULT_GROUP_FULL_TEXT,
+  log,
+});
 const sendToGroupV2 = (groupId, opaques) => new Promise((resolve, reject) => {
   let box = v2Outbox.get(groupId);
   if (!box) { box = { opaques: [], waiters: [], timer: null }; v2Outbox.set(groupId, box); }
