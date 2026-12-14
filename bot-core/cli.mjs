@@ -34,7 +34,7 @@ import {
   peopleEndpointsFor,
 } from "./lib/network-config.mjs";
 import { awaitRuntime, createChainClient } from "./lib/chain-client.mjs";
-import { createChainDirectory, createDotnsNameReader, createSandboxDirectory, registrationOnChain } from "./lib/people-directory.mjs";
+import { createChainDirectory, createSandboxDirectory, registrationOnChain, withDotns } from "./lib/people-directory.mjs";
 import { deriveSr25519PairFromSeed } from "./vendor/lib/wallet-keys.mjs";
 import {
   deriveX25519PrivateKey,
@@ -124,19 +124,15 @@ async function withDirectory(config, fn) {
   // DotNS lives on Asset Hub: its client opens on the first name lookup only.
   const assetHubEndpoints = configuredNetworkProfile(config.networkProfile)?.assetHubEndpoints ?? [];
   let assetHub = null;
-  let readName = null;
   try {
     await awaitRuntime(client);
     const directory = createChainDirectory(client.getTypedApi(descriptor));
     if (assetHubEndpoints.length) {
-      directory.dotnsName = async (accountHex) => {
-        if (!readName) {
-          assetHub = createChainClient(assetHubEndpoints, { onMetadataMiss: () => note("Downloading Asset Hub's metadata (one time after a network update, up to a minute)…") });
-          await awaitRuntime(assetHub);
-          readName = createDotnsNameReader(assetHub.getUnsafeApi());
-        }
-        return readName(accountHex);
-      };
+      withDotns(directory, async () => {
+        assetHub = createChainClient(assetHubEndpoints, { onMetadataMiss: () => note("Downloading Asset Hub's metadata (one time after a network update, up to a minute)…") });
+        await awaitRuntime(assetHub);
+        return assetHub.getUnsafeApi();
+      });
     }
     return await fn(directory);
   } finally { client.destroy(); assetHub?.destroy(); }
@@ -238,7 +234,8 @@ function toAccountHex(addr) {
 // Accept what a human actually knows: a network username — lite ("myname.42")
 // or full-personhood ("realname", also written "realname.dot") — an SS58
 // address, or account hex. Usernames resolve to the owning account on the
-// People chain (Resources.UsernameOwnerOf), the same mapping the apps use.
+// network: DotNS on Asset Hub first (the names the app shows and searches),
+// then the People chain (Resources.UsernameOwnerOf).
 async function resolvePeer(input, netCfg) {
   const s = String(input).trim().replace(/^@/, "");
   const bare = s.toLowerCase().endsWith(".dot") ? s.slice(0, -".dot".length) : s;
@@ -248,6 +245,9 @@ async function resolvePeer(input, netCfg) {
       owner = await withDirectory(netCfg, (directory) => directory.usernameOwner(bare));
     } catch { fail(`Couldn't reach the network to resolve "${bare}" — try again, or use the address (5…) or 0x… account id instead.`); }
     if (typeof owner !== "string" || owner === "") {
+      if (!/\.\d+$/.test(bare)) {
+        fail(`Couldn't find "${bare}". A name without digits is a full (personhood) name, and the network has no lookup from those names to an account — use the address (5…/1…) or 0x… account id instead.`);
+      }
       fail(`Couldn't find the username "${bare}" on the network — check the spelling (it's shown in the app under your profile).`);
     }
     note(`${bare} → ${owner}`);

@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { Binary } from "polkadot-api";
 import { ss58Address } from "@polkadot-labs/hdkd-helpers";
-import { createChainDirectory, createDotnsNameReader, createSandboxDirectory, decodeConsumer, registrationOnChain } from "../lib/people-directory.mjs";
+import { createChainDirectory, createDotnsLabelReader, createDotnsNameReader, createSandboxDirectory, decodeConsumer, registrationOnChain, withDotns } from "../lib/people-directory.mjs";
 
 const ACCOUNT = `0x${"ab".repeat(32)}`;
 const CONTAINER = `0x00${"cd".repeat(32)}${"00".repeat(32)}`;
@@ -139,4 +139,46 @@ test("registrationOnChain reports whether DotNS lists the bot, and null where th
   assert.equal(hidden.findable, false);
   const listed = await registrationOnChain({ ...base, dotnsName: async () => ({ label: "mybot.70", chatKey: "0x00" }) }, { account: "0x01" });
   assert.deepEqual([listed.findable, listed.dotnsLabel], [true, "mybot.70"]);
+});
+
+// ---- DotNS name -> account (phase 4) ----
+const ALICE_HEX = `0x${"11".repeat(32)}`;
+const BOB_HEX = `0x${"22".repeat(32)}`;
+const fakeAssetHub = (owners, { fail = false } = {}) => ({
+  query: { DotnsGateway: {
+    LiteLabelOwner: { getValue: async (label) => { if (fail) throw new Error("socket closed"); const o = owners[typeof label.asText === "function" ? label.asText() : new TextDecoder().decode(label)]; return o ? ss58Address(Uint8Array.from(Buffer.from(o.slice(2), "hex")), 0) : undefined; } },
+    AccountNames: { getValue: async () => undefined },
+  } },
+});
+const fakeChainDirectory = (owners, { gone = false } = {}) => ({
+  async usernameOwner(name) { if (gone) throw new Error("Runtime entry Storage(Resources.UsernameOwnerOf) not found"); return owners[name] ?? null; },
+});
+
+test("createDotnsLabelReader: LiteLabelOwner by the full lite label, any SS58 prefix, to 0x-hex", async () => {
+  const read = createDotnsLabelReader(fakeAssetHub({ "alice.42": ALICE_HEX }));
+  assert.equal(await read("alice.42"), ALICE_HEX);
+  assert.equal(await read("nobody.01"), null);
+  assert.throws(() => createDotnsLabelReader({ query: {} }), /DotnsGateway/);
+});
+
+test("withDotns: DotNS first, the People chain for names DotNS does not list", async () => {
+  const dir = withDotns(fakeChainDirectory({ "alice.42": BOB_HEX, "old.07": BOB_HEX, realname: ALICE_HEX }), async () => fakeAssetHub({ "alice.42": ALICE_HEX }));
+  assert.equal(await dir.usernameOwner("alice.42"), ALICE_HEX, "DotNS wins");
+  assert.equal(await dir.usernameOwner("old.07"), BOB_HEX, "a pre-DotNS lite name");
+  assert.equal(await dir.usernameOwner("realname"), ALICE_HEX, "a full name never asks DotNS");
+  assert.equal(await dir.usernameOwner("ghost.11"), null);
+});
+
+test("withDotns: Asset Hub down falls back; a People chain without usernames is 'not found'", async () => {
+  let opens = 0;
+  const down = withDotns(fakeChainDirectory({ "alice.42": ALICE_HEX }), async () => { opens += 1; return fakeAssetHub({}, { fail: true }); });
+  assert.equal(await down.usernameOwner("alice.42"), ALICE_HEX);
+  const gone = withDotns(fakeChainDirectory({}, { gone: true }), async () => fakeAssetHub({ "alice.42": ALICE_HEX }));
+  assert.equal(await gone.usernameOwner("alice.42"), ALICE_HEX);
+  assert.equal(await gone.usernameOwner("ghost.11"), null);
+  let failedOpens = 0;
+  const flaky = withDotns(fakeChainDirectory({}), async () => { failedOpens += 1; if (failedOpens === 1) throw new Error("connect"); return fakeAssetHub({ "alice.42": ALICE_HEX }); });
+  assert.equal(await flaky.usernameOwner("alice.42"), null, "first open fails: no DotNS answer");
+  assert.equal(await flaky.usernameOwner("alice.42"), ALICE_HEX, "the next lookup opens Asset Hub again");
+  assert.equal(opens, 1);
 });

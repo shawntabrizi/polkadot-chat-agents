@@ -124,8 +124,8 @@ import {
   configuredNetworkProfile,
   peopleEndpointsFor,
 } from "./lib/network-config.mjs";
-import { metadataCache } from "./lib/chain-client.mjs";
-import { createChainDirectory, createSandboxDirectory } from "./lib/people-directory.mjs";
+import { awaitRuntime, createChainClient, metadataCache } from "./lib/chain-client.mjs";
+import { createChainDirectory, createSandboxDirectory, withDotns } from "./lib/people-directory.mjs";
 import { DEFAULT_IDENTIFIER_RETRY_MS, createIdentifierWait } from "./lib/identifier-wait.mjs";
 import { createLazyClient, createPapiStatementStoreAdapter } from "@novasamatech/statement-store";
 import { deriveSr25519PairFromSeed } from "./vendor/lib/wallet-keys.mjs";
@@ -774,6 +774,20 @@ const papiClient = createPapiClient(papiProvider, metadataCache());
 const directory = sandbox
   ? createSandboxDirectory(sandboxUrl, { timeoutMs: queryTimeoutMs })
   : createChainDirectory(papiClient.getTypedApi(peopleDescriptor), { timeoutMs: queryTimeoutMs });
+// Names as the app knows them (DotNS on Asset Hub): a username an admin types
+// (group invites, allowlist edits) resolves through DotNS first. Asset Hub
+// opens on the first name lookup only, and a failed open is retried then.
+if (!sandbox && networkProfile?.assetHubEndpoints?.length) {
+  let assetHubApi = null;
+  withDotns(directory, async () => {
+    if (assetHubApi) return assetHubApi;
+    const client = createChainClient(networkProfile.assetHubEndpoints);
+    try { await awaitRuntime(client); }
+    catch (error) { client.destroy(); throw error; }
+    assetHubApi = client.getUnsafeApi();
+    return assetHubApi;
+  }, { timeoutMs: queryTimeoutMs });
+}
 // Every chain submit shares the query deadline: submitAppStatement retries
 // rejections, but a hung socket never rejects — it would await forever.
 const submitBounded = (args) => withTimeout(submitAppStatement(requestRpc, args), queryTimeoutMs, "statement submit");
