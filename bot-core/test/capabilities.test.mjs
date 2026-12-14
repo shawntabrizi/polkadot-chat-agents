@@ -20,10 +20,10 @@ import { parseProtocolExtensions } from "../lib/message-deletion.mjs";
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 const DESKTOP = { kinds: [...BASELINE_KINDS, 3, 21, ...range(240, 252)], fileVariants: [0, 1], hopDialects: [0, 1], features: 3 };
 
-test("baseline: base-spec kinds 0,1,2,4,5,7-18,20 (bitmap b7ff17), variant 0, the legacy dialect", () => {
+test("baseline: base-spec kinds 0,1,2,4,5,7-18,20 and seen 22 (bitmap b7ff57), variant 0, the legacy dialect", () => {
   const bitmap = new Uint8Array(32);
   for (const k of BASELINE_KINDS) bitmap[k >> 3] |= 1 << (k & 7);
-  assert.equal(Buffer.from(bitmap.subarray(0, 3)).toString("hex"), "b7ff17", "0013 'The baseline set'");
+  assert.equal(Buffer.from(bitmap.subarray(0, 3)).toString("hex"), "b7ff57", "0013 'The baseline set' plus RFC-0006 seen (22)");
   assert.deepEqual([[...BASELINE.fileVariants], [...BASELINE.hopDialects], BASELINE.features], [[0], [0], 0]);
 });
 

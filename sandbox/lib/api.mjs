@@ -329,9 +329,25 @@ export function createApi({ node, hop, directory, personas, bots = new Map(), ev
       const { requestId, timestamp } = await from.request(
         { accountId: Uint8Array.from(Buffer.from(to.slice(2), "hex")), username: identity.username, chatPublicKey: identity.chatPublicKey },
         body.welcome ?? null,
-        { device: intParam(body.device, 1) },
+        { device: intParam(body.device, 1), requestId: typeof body.requestId === "string" && body.requestId ? body.requestId : undefined },
       );
       return { requestId, timestamp, to, toName: identity.username };
+    }],
+    // chat-spec RFC-0007: withdraw a request. `to` names the receiver, so an
+    // id this persona never sent can be cancelled too (a cancel that arrives
+    // before its copy).
+    ["POST", "/personas/:name/requests/:id/cancel", async (p, _q, body) => {
+      const from = persona(p.name);
+      const to = await peerOf(body.to);
+      const identity = await directory.identityOf(to);
+      if (!identity) throw badRequest(`${body.to} is not messageable (no identifier key on this chain)`);
+      try {
+        return await from.cancelRequest(
+          { accountId: Uint8Array.from(Buffer.from(to.slice(2), "hex")), username: identity.username, chatPublicKey: identity.chatPublicKey },
+          p.id,
+          { device: intParam(body.device, 1), force: body.force === true },
+        );
+      } catch (e) { throw new ApiError(409, e.message); }
     }],
     ["GET", "/personas/:name/requests", (p, q) => persona(p.name).state.requests.list()
       .filter((r) => !q.get("direction") || r.direction === q.get("direction"))

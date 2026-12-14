@@ -143,6 +143,7 @@ import {
   chatRequestDayFromUnixSeconds,
   decodeEncryptedChatRequestPayload,
   verifyChatRequestIdentityProof,
+  verifyChatRequestCancelProof,
   decodeSessionStatementPayload,
   decodeCompactionBatch,
   encodeNativeChatRequestV2,
@@ -157,6 +158,8 @@ import {
   encodeOpaqueTransactionReferenceMessage,
   encodeOpaqueTypingMessage,
   encodeOpaqueSeenMessage,
+  encodeOpaqueSeenReceiptMessage,
+  SEEN_RECEIPT_CONTENT_KIND,
   TYPING_KINDS,
   encodeOpaqueDataChannelClosedMessage,
   encodeOpaqueChatAcceptedMessage,
@@ -1303,12 +1306,30 @@ const logDebug = env.BOT_LOG_LEVEL === "debug" ? (event, extra = {}) => log(even
 // pending seen rides the next real message (submitMessage calls
 // replyGoingOut just before its enqueue), so a reply costs one submission,
 // however long the brain turn takes: handleInbound and a running turn hold it.
+// The seen's form per peer: spec 0005 kind 241 to a device set that lists it
+// (the desktop), else chat-spec RFC-0006 kind 22 to one that takes it (the
+// phone apps, base spec v0.18), else none. Both need the `seen` extension.
+const seenForm = (peerHex) => {
+  if (!extensionOn("seen")) return null;
+  const kinds = effectiveFor(peerHex).kinds;
+  if (kinds.has(EXTENSION_KINDS.seen)) return "spec0005";
+  if (kinds.has(SEEN_RECEIPT_CONTENT_KIND)) return "rfc0006";
+  return null;
+};
 const typingAndSeen = createTypingAndSeen({
   typing: (peerHex) => peerGets(peerHex, "typing"),
-  seen: (peerHex) => peerGets(peerHex, "seen"),
+  seen: (peerHex) => seenForm(peerHex) != null,
+  seenFormOf: seenForm,
   enqueue: (peerHex, opaque, options) => outbound.enqueue(norm(peerHex), opaque, options),
   encodeTyping: encodeOpaqueTypingMessage,
-  encodeSeen: encodeOpaqueSeenMessage,
+  encodeSeen: ({ peerHex, messageId, timestamp, upTo, at, receipt }) => {
+    const form = seenForm(peerHex);
+    if (form === "spec0005") return encodeOpaqueSeenMessage({ messageId, timestamp, upTo, at });
+    if (form === "rfc0006" && receipt) {
+      return encodeOpaqueSeenReceiptMessage({ messageId, timestamp, seenMessageId: receipt.messageId, seenTimestamp: receipt.timestamp });
+    }
+    return null;
+  },
   makeId: makeAppUuid,
   stamp,
   maxTurnMs: liveTtlMs,
@@ -2515,7 +2536,7 @@ const handleInbound = async (peerHex, msg, owedId = null, options = {}) => {
   if (msg.group) return handleGroupInbound(peerHex, msg, owedId, options);
   // Spec 0005: the bot consumes this message now. Its seen rides the reply;
   // it goes alone only if handling ends with no reply and no running turn.
-  const releaseSeen = typingAndSeen.consumed(norm(peerHex), msg.messageId);
+  const releaseSeen = typingAndSeen.consumed(norm(peerHex), msg.messageId, { timestamp: msg.timestamp, counted: msg.kind !== "edited" });
   try { return await handleDirectInbound(peerHex, msg, owedId, options); }
   finally { releaseSeen(); }
 };
@@ -2727,6 +2748,10 @@ const seenRequests = new Set();
 // submitted. Keep only failed acceptance retries here; ordinary duplicate
 // openers must not occupy the outbound lane again after a restart.
 const pendingOpenerAcks = new Set();
+// chat-spec RFC-0007 tombstones: request ids their sender cancelled. One blocks
+// every copy with that id, from any signer and in any order (a copy signed by
+// an older one-shot account can outlive the cancel in the store).
+const cancelledRequests = new Set();
 const STMT_CAP = 20_000;
 const trimSet = (set, cap) => { while (set.size > cap) set.delete(set.values().next().value); };
 const noteSeenStatement = (key) => { seenStatements.add(key); trimSet(seenStatements, STMT_CAP); };
@@ -2900,6 +2925,7 @@ const snapshotState = () => ({
     ...(meter?.snapshot(norm(peerHex)) ? { md: meter.snapshot(norm(peerHex)) } : {}),
   })),
   seen: [...seenRequests].slice(-SEEN_CAP),
+  cancelled: [...cancelledRequests].slice(-SEEN_CAP),
   // An unresolved acceptance marker is paired with an owed entry, so its
   // natural ceiling is the durable owed-work budget rather than the semantic
   // dedup window.
@@ -2992,6 +3018,51 @@ const acceptGroupMember = async (decoded, senderHex, identifierKeyHex) => {
   return "handled";
 };
 
+// chat-spec RFC-0007: the sender withdrew request `messageId`. The bot accepts
+// a request as soon as it sees it, so in practice a cancel either comes first
+// (a tombstone, so a copy found later is never accepted) or after the accept
+// (ignored: the chat holds the welcome and the reply). The one state between:
+// the accept never went out (pendingOpenerAcks), so the bot drops that work.
+const handleRequestCancel = async (decoded, data) => {
+  const requestId = decoded.messageId;
+  const senderHex = norm(decoded.peerAccountIdHex);
+  if (cancelledRequests.has(requestId)) return "handled";
+  const waitKey = fp(data);
+  const held = identifierWait.status(waitKey);
+  if (held === "waiting") return "waiting";
+  if (held === "expired") return;
+  const identifierKeyHex = await resolveIdentifierKey(senderHex);
+  if (!identifierKeyHex) {
+    if (!identifierWait.hold(waitKey, senderHex, data)) return "deferred";
+    return "waiting";
+  }
+  if (!verifyChatRequestCancelProof(decoded, identityPrivateKey, hexToBytes(identifierKeyHex))) {
+    log("BOT_REQUEST_CANCEL_BAD_PROOF", { from: senderHex, requestId });
+    return;
+  }
+  const openerId = messageDedupId(senderHex, requestId, "opener", requestId);
+  if (seenRequests.has(openerId) && !pendingOpenerAcks.has(openerId)) {
+    log("BOT_REQUEST_CANCEL_IGNORED", { from: senderHex, requestId, reason: "accepted" });
+    return "handled";
+  }
+  let state = "unknown";
+  if (pendingOpenerAcks.has(openerId)) {
+    const owedAt = owedReplies.get(openerId)?.msg?.timestamp;
+    if (owedAt != null && !(decoded.timestamp > owedAt)) {
+      log("BOT_REQUEST_CANCEL_IGNORED", { from: senderHex, requestId, reason: "older than the request" });
+      return "handled";
+    }
+    pendingOpenerAcks.delete(openerId);
+    removeOwed(openerId);
+    state = "accept-pending";
+  }
+  cancelledRequests.add(requestId);
+  trimSet(cancelledRequests, SEEN_CAP);
+  persist();
+  log("BOT_REQUEST_CANCELLED", { from: senderHex, requestId, state });
+  return "handled";
+};
+
 const handleOpener = async (data) => {
   let decoded;
   // Unlike session batches, an opener has no per-message isolation: a welcome
@@ -2999,6 +3070,9 @@ const handleOpener = async (data) => {
   // forever, since no session ever ACKs) — make that visible.
   try { decoded = decodeEncryptedChatRequestPayload(data, identityPrivateKey, accountId); }
   catch (e) { log("BOT_OPENER_DECODE_FAILED", { error: String(e?.message ?? e) }); return; }
+  if (decoded.requestContentVersion === "cancel") return handleRequestCancel(decoded, data);
+  // RFC-0007: a cancelled request id never comes back, whoever signed the copy.
+  if (cancelledRequests.has(decoded.messageId)) return "handled";
   const senderHex = norm(decoded.peerAccountIdHex);
   const groupOnly = !isAllowed(senderHex);
   // 0011: "Join request: <name> [grp:<inviteId>:<proof>]" to an admin bot is
@@ -3068,6 +3142,7 @@ const handleOpener = async (data) => {
     text: decoded.text ?? "",
     messageId: decoded.messageId,
     kind: openerAttachments.length ? "richText" : "text",
+    timestamp: decoded.timestamp, // RFC-0006: a seen receipt names it
     opener: true, // an empty opener is greeted (handleInbound)
     ...(openerAttachments.length ? { attachments: openerAttachments } : {}),
   };
@@ -3406,7 +3481,7 @@ const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAc
     // send the admin commands and press a forwarded join request's buttons.
     const joinPress = m.kind === "buttonPress" && groupAdmin.ownsPress(peerHex, m.targetMessageId);
     if (groupOnly && !groupKind && !joinPress && !isAdminCommandText(m)) {
-      if (m.kind !== "chatAccepted" && m.kind !== "typing" && m.kind !== "seen") log("BOT_GROUP_ONLY_DROPPED", { from: peerHex, kind: m.kind });
+      if (m.kind !== "chatAccepted" && m.kind !== "typing" && m.kind !== "seen" && m.kind !== "seenReceipt") log("BOT_GROUP_ONLY_DROPPED", { from: peerHex, kind: m.kind });
       continue;
     }
     // /stop: cancel the peer's in-flight turn. Handled synchronously HERE —
@@ -3434,6 +3509,12 @@ const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAc
     }
     if (m.kind === "seen") {
       logDebug("BOT_RECEIVED_SEEN", { from: peerHex, upTo: m.upTo, at: m.at });
+      continue;
+    }
+    // RFC-0006: the phone displayed our messages up to this one. The bot shows
+    // no Seen state, so it is only logged; the ACK the batch gets is the reply.
+    if (m.kind === "seenReceipt") {
+      logDebug("BOT_RECEIVED_SEEN", { from: peerHex, upTo: m.seenMessageId, at: m.seenTimestamp, form: "rfc0006" });
       continue;
     }
     // Spec 0008: a peer's botInfo (another bot) is stored, latest version
@@ -3488,7 +3569,7 @@ const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAc
         continue;
       }
       log("BOT_RECEIVED_BUTTON_PRESS", press);
-      fresh.push({ id, msg: { text: buttonPressText(label, m.payload), messageId: m.messageId, kind: "text" } });
+      fresh.push({ id, msg: { text: buttonPressText(label, m.payload), messageId: m.messageId, timestamp: m.timestamp, kind: "text" } });
       continue;
     }
     // Brain-run kinds. Text must be non-empty unless attachments carry the
@@ -3532,6 +3613,7 @@ const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAc
         msg: {
           text: m.text,
           messageId: m.messageId ?? id,
+          timestamp: m.timestamp,
           kind: m.kind,
           ...(m.kind === "reply" ? { replyTo: m.replyToMessageId } : {}),
           ...(m.kind === "edited" ? { editOf: m.targetMessageId } : {}),
@@ -4349,6 +4431,7 @@ const normalizeRestoredState = (raw) => {
     devicePrivateKeyHex: norm(bytesToHex(deviceKeypair.privateKey)),
     peers: keysValid ? array(raw.peers, MAX_SESSIONS) : [],
     seen: array(raw.seen, SEEN_CAP),
+    cancelled: array(raw.cancelled, SEEN_CAP),
     pendingOpenerAcks: keysValid ? array(raw.pendingOpenerAcks, MAX_OWED) : [],
     owed: keysValid ? array(raw.owed, MAX_OWED) : [],
     greeted: keysValid ? array(raw.greeted, MAX_SESSIONS) : [],
@@ -4416,6 +4499,7 @@ for (const p of restored?.peers ?? []) {
   } catch (e) { log("BOT_STATE_PEER_SKIPPED", { peer: p?.peerHex, error: String(e?.message ?? e) }); }
 }
 for (const id of restored?.seen ?? []) if (typeof id === "string") seenRequests.add(id);
+for (const id of restored?.cancelled ?? []) if (typeof id === "string") cancelledRequests.add(id);
 for (const id of restored?.pendingOpenerAcks ?? []) if (typeof id === "string") pendingOpenerAcks.add(id);
 for (const id of restored?.greeted ?? []) if (typeof id === "string") greetedPeers.add(id);
 agentRuntime?.restoreIntroduced((restored?.intro ?? []).filter((peerHex) => typeof peerHex === "string" && isAllowed(peerHex)));

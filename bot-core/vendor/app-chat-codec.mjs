@@ -9,6 +9,8 @@ const CHAT_REQUEST_CHANNEL_CONTEXT = new TextEncoder().encode("request");
 const CHAT_RESPONSE_CHANNEL_CONTEXT = new TextEncoder().encode("response");
 const CHAT_REQUEST_DAY_UNIX_OFFSET_SECS = 1_763_164_800;
 const CHAT_REQUEST_IDENTITY_PROOF_CONTEXT = "mds-chat-request";
+// chat-spec RFC-0007: the cancel proof context.
+const CHAT_REQUEST_CANCEL_PROOF_CONTEXT = "mds-chat-request-cancel";
 
 // Every vector below originates from a peer-controlled encrypted payload. Keep
 // the limits close to the decoder so a valid compact length cannot turn into an
@@ -632,6 +634,34 @@ export function chatRequestPaginationTopic(accountId, day) {
   );
 }
 
+// chat-spec RFC-0007: the sender's cancel of request `messageId` (the request
+// id), signed and enveloped like a request. timestamp must exceed the request's.
+export function encodeNativeChatRequestCancel({
+  walletPair,
+  botAccountId,
+  botIdentifierKey,
+  ownX25519PrivateKey,
+  messageId,
+  timestamp = chatTimestampNow(),
+}) {
+  if (typeof messageId !== "string" || messageId.length === 0) throw new Error("a cancel needs the request id");
+  const proof = chatRequestCancelProof(walletPair.publicKey, messageId, x25519SharedSecret(ownX25519PrivateKey, botIdentifierKey));
+  const messageBytes = concatBytes(
+    scaleEncodeString(messageId),
+    scaleEncodeUInt64(BigInt(timestamp)),
+    Uint8Array.of(2),
+    walletPair.publicKey,
+    proof,
+  );
+  const signature = walletPair.sign(encodeChatRequestProofPayload(messageBytes, botAccountId));
+  const remoteModel = concatBytes(messageBytes, Uint8Array.of(0), signature, walletPair.publicKey);
+  const envelopeKey = generateX25519Keypair();
+  const encrypted = chacha20Poly1305Encrypt(x25519SharedSecret(envelopeKey.privateKey, botIdentifierKey), remoteModel);
+  const statementData = concatBytes(scaleEncodeBytes(envelopeKey.publicKey), scaleEncodeBytes(encrypted));
+  const payload = scaleEncodeBytes(statementData);
+  return { messageId, payload, scaleEncodedPayload: payload, statementData };
+}
+
 export function encodeNativeChatRequestV2({
   walletPair,
   botAccountId,
@@ -743,6 +773,22 @@ export function verifyChatRequestIdentityProof(decodedRequest, ownX25519PrivateK
   return Buffer.from(expected).equals(Buffer.from(decodedRequest.identityProof.proof));
 }
 
+// chat-spec RFC-0007: proof = khash(K(A, B), CancelProofPayload {
+//   identityAccountId: [u8; 32], requestId: String, context: String }).
+export function chatRequestCancelProof(identityAccountId, requestId, sharedSecret) {
+  return blake2b32(concatBytes(
+    identityAccountId,
+    scaleEncodeString(requestId),
+    scaleEncodeString(CHAT_REQUEST_CANCEL_PROOF_CONTEXT),
+  ), sharedSecret);
+}
+export function verifyChatRequestCancelProof(decodedCancel, ownX25519PrivateKey, peerIdentityPublicKey) {
+  if (decodedCancel?.requestContentVersion !== "cancel" || decodedCancel.identityProof == null) return false;
+  const sharedSecret = x25519SharedSecret(ownX25519PrivateKey, peerIdentityPublicKey);
+  const expected = chatRequestCancelProof(decodedCancel.identityProof.identityAccountId, decodedCancel.messageId, sharedSecret);
+  return Buffer.from(expected).equals(Buffer.from(decodedCancel.identityProof.proof));
+}
+
 function decodeChatRequestRemoteModel(bytes, budget) {
   const message = decodeChatRequestMessageAt(bytes, 0, budget);
   const proof = decodeStatementProofAt(bytes, message.offset);
@@ -761,10 +807,33 @@ function decodeChatRequestMessageAt(bytes, offset = 0, budget = newScaleVectorBu
   const timestamp = scaleDecodeUInt64At(bytes, offset);
   offset = timestamp.offset;
   const version = bytes[offset];
-  if (version !== 0 && version !== 1) {
+  if (version !== 0 && version !== 1 && version !== 2) {
     throw new Error(`Unsupported chat request content version: ${version}`);
   }
   offset += 1;
+
+  // chat-spec RFC-0007: cancel(RequestContentCancel { identityProof }) -> 2.
+  // messageId names the cancelled request; no welcome, no push token.
+  if (version === 2) {
+    const identityAccountId = fixedBytesAt(bytes, offset, 32, "cancel identity account id");
+    const proof = fixedBytesAt(bytes, identityAccountId.offset, 32, "cancel identity proof");
+    offset = proof.offset;
+    return {
+      value: {
+        messageId: messageId.value,
+        timestamp: Number(timestamp.value),
+        text: "",
+        welcomeMessage: null,
+        pushToken: null,
+        requestContentVersion: "cancel",
+        identityProof: { identityAccountId: identityAccountId.value, proof: proof.value },
+        deviceEncPubKey: null,
+        deviceEncPubKeyHex: null,
+      },
+      messageBytes: bytes.slice(start, offset),
+      offset,
+    };
+  }
 
   let identityProof = null;
   let deviceEncPubKey = null;
@@ -1322,6 +1391,29 @@ export function encodeOpaqueSeenMessage({
       Uint8Array.of(SEEN_CONTENT_KIND),
       scaleEncodeString(upTo),
       scaleEncodeUInt64(assertU64(at, "seen at")),
+    ),
+  });
+}
+
+// chat-spec RFC-0006 seen receipt, base spec v0.18 (both phone apps):
+//   seen(SeenContent) -> 22
+//   SeenContent { messageId: String, timestamp: u64 }
+// messageId and timestamp are those of the last seen (displayed) message.
+export const SEEN_RECEIPT_CONTENT_KIND = 22;
+export function encodeOpaqueSeenReceiptMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  seenMessageId,
+  seenTimestamp,
+}) {
+  if (typeof seenMessageId !== "string" || seenMessageId.length === 0) throw new Error("seen receipt needs the seen message id");
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(SEEN_RECEIPT_CONTENT_KIND),
+      scaleEncodeString(seenMessageId),
+      scaleEncodeUInt64(assertU64(seenTimestamp, "seen receipt timestamp")),
     ),
   });
 }
@@ -2743,6 +2835,18 @@ function decodeRemoteMessage(bytes, budget) {
       until: Number(until.value),
       typingKind: typingKind.value[0],
       offset: typingKind.offset,
+    };
+  }
+  if (contentKind === SEEN_RECEIPT_CONTENT_KIND) {
+    const seenId = decodeIdAt(bytes, offset, "seen receipt message id");
+    const seenAt = scaleDecodeUInt64At(bytes, seenId.offset);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "seenReceipt",
+      seenMessageId: seenId.value,
+      seenTimestamp: Number(seenAt.value),
+      offset: seenAt.offset,
     };
   }
   if (contentKind === SEEN_CONTENT_KIND) {

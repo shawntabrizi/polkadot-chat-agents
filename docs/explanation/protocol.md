@@ -40,6 +40,28 @@ A new conversation starts with an encrypted chat request on the recipient's
 request topics. Subsequent messages arrive on session topics derived from the
 shared secret.
 
+### Request cancel (chat-spec RFC-0007)
+
+A sender can withdraw a request before it is accepted: request content
+version 2, `cancel { identityProof }`, where the proof is
+`khash(K(A, B), CancelProofPayload { identityAccountId, requestId, context:
+"mds-chat-request-cancel" })`. Both phone apps send it (production builds of
+2026-12-10/11). The bot decodes it on the request path, checks the proof with
+the sender's current identifier key, and then:
+
+- keeps a tombstone for the request id (persisted as `cancelled`, bounded like
+  the dedup set). A tombstone blocks every copy with that id, whoever signed
+  it, so a copy found later on a sweep is never accepted
+  (`BOT_REQUEST_CANCELLED { from, requestId, state: "unknown" }`);
+- if the accept never went out (a failed submit, retried later), drops that
+  work too (`state: "accept-pending"`);
+- ignores a cancel of a request it already accepted, because the chat then
+  holds the welcome and the reply (`BOT_REQUEST_CANCEL_IGNORED { reason:
+  "accepted" }`). The bot accepts at once, so this is the usual case.
+
+A bad proof logs `BOT_REQUEST_CANCEL_BAD_PROOF`. The bot never cancels its
+own requests.
+
 ### Either side can initiate
 
 The bot can also open a chat (the `--greet` feature sends the owner a
@@ -271,7 +293,7 @@ to a device that did not list it. So the bot:
   timestamp wins, dropped on `deviceRemoved` (`BOT_RECEIVED_CAPABILITIES`);
 - sends an extension kind only when it is enabled here and every known
   device of the peer listed it. A device without a set is a baseline client
-  (base spec only): no seen, typing, botInfo, deletion or transaction
+  (base spec, plus the RFC-0006 seen): no typing, botInfo, deletion or transaction
   reference; buttons go as the numbered menu text, and a reply of a number or
   a label is that button's press; `tx` buttons are left out without feature
   bit 1. A peer that sent botInfo counts as listing botInfo.
@@ -430,12 +452,26 @@ ended with no reply, for example `/stop`), and never sooner than 5 s after the
 message was consumed. A bridge turn whose harness never answers holds it at
 most `BOT_LIVE_TTL_MS`. Messages consumed before the `seen` goes out share one
 `seen` with the latest id, and an unfetched older `seen` is superseded (`upTo`
-covers it). Log: `BOT_SENT_SEEN { to, upTo }`, with `withMessage: true` when
-it rode a message.
+covers it). Log: `BOT_SENT_SEEN { to, upTo, form }`, with `withMessage: true`
+when it rode a message.
+
+**The phone form (chat-spec RFC-0006).** The phone apps show "Seen" from
+their own receipt, `seen(SeenContent) -> 22` with `SeenContent { messageId:
+String, timestamp: u64 }`: the id and the own timestamp of the last displayed
+message. The bot sends this form (`form: "rfc0006"`) to a peer that did not
+list kind 241 but takes 22, which includes every baseline client (base spec
+v0.18 adds kind 22; an older client shows a placeholder, which RFC-0006
+accepts). A peer that lists 241 (the desktop) keeps `form: "spec0005"`. The
+timing is the same: the receipt rides the reply. It names the last message
+RFC-0006 counts, so an edit moves only the desktop form; with nothing counted
+since the last receipt, no receipt goes. Encoder:
+`encodeOpaqueSeenReceiptMessage`, checked against the Android conformance
+vector. Both forms need the `seen` extension.
 
 **Receiving.** A peer's `typing` and `seen` are decoded and logged at debug
 level only (`BOT_RECEIVED_TYPING { from, kind, until }`, `BOT_RECEIVED_SEEN
-{ from, upTo, at }`, printed with `BOT_LOG_LEVEL=debug`). They are never
+{ from, upTo, at }`, printed with `BOT_LOG_LEVEL=debug`; a phone's kind 22
+logs the same event with `form: "rfc0006"`). They are never
 answered, never fed to the brain, never stored as messages, and not even
 added to the dedup set (a repeat only logs again). The bot keeps no
 per-message delivery state, so a `seen` changes nothing on the bot's side.
