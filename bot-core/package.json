@@ -28,7 +28,7 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "ws": "8.21.0"
+    "ws": "8.23.2"
   },
   "license": "MIT",
   "repository": {
@@ -63,6 +63,8 @@
   ],
   "overrides": {
     "nanoid": "^5.1.16",
-    "deepmerge-ts": "^8.0.0"
+    "deepmerge-ts": "^8.0.0",
+    "ws": "8.23.2",
+    "cross-spawn": "7.1.2"
   }
 }
