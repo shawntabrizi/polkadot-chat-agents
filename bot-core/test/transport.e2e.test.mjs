@@ -254,6 +254,65 @@ const textOf = (m) => (typeof m.content.text === "string" ? m.content.text : "")
 // concurrently. 8 keeps the process count tame.
 describe("transport e2e", { concurrency: 8 }, () => {
 
+  // Phase 1 (statement budget): a Polkadot mainnet lite person's allowance.
+  // Three peers never ACK (their replies must stay on the node for a day);
+  // six more chat. One peer takes up to four of the bot's statements, so the
+  // node must evict — and only statements no peer still needs may go.
+  test("a mainnet-size allowance (15 statements, 51,200 bytes): nine peers, no reply pushed out", async () => {
+    const node = await startSandbox();
+    Object.assign(node.daemon.node.limits, { maxCountPerAccount: 15, maxSizePerAccount: 51_200 });
+    node.daemon.node.serveAllowance = true;
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir });
+    try {
+      await bot.waitFor((e) => e.event === "BOT_STATEMENT_ALLOWANCE" && e.maxCount === 15 && e.maxSize === 51_200, { label: "the allowance read" });
+      const unackedReplies = [];
+      for (let i = 0; i < 3; i += 1) {
+        const quiet = await startPersona(node, { name: `quiet${i}` });
+        await quiet.open(`quiet ${i}`);
+        await quiet.reply((m) => textOf(m) === `Echo: quiet ${i}`, { label: `echo of quiet ${i}` });
+        await quiet.neverAck(); // from here the bot's replies stay unACKed
+        const before = new Set(node.daemon.node.list({ signer: BOT_ACCOUNT }).map((x) => x.hex));
+        await quiet.send(`unacked ${i}`);
+        await quiet.reply((m) => textOf(m) === `Echo: unacked ${i}`, { label: `echo of unacked ${i}` });
+        // The bot's new statements now: its ACK and its reply. The reply is
+        // the larger; a refresh re-submits the same data.
+        const added = node.daemon.node.list({ signer: BOT_ACCOUNT }).filter((x) => !before.has(x.hex));
+        unackedReplies.push(added.sort((x, y) => y.data.length - x.data.length)[0].data);
+      }
+      const talkers = [];
+      for (let i = 0; i < 6; i += 1) {
+        const p = await startPersona(node, { name: `talk${i}` });
+        await p.open(`hi ${i}`);
+        await p.reply((m) => textOf(m) === `Echo: hi ${i}`, { label: `echo of hi ${i}` });
+        talkers.push(p);
+      }
+      for (const [i, p] of talkers.entries()) {
+        await p.send(`more ${i}`);
+        await p.reply((m) => textOf(m) === `Echo: more ${i}`, { timeoutMs: 40_000, label: `echo of more ${i}` });
+      }
+      const own = node.daemon.node.list({ signer: BOT_ACCOUNT });
+      assert.ok(own.length <= 15, `bot holds ${own.length} statements`);
+      // On the node itself: every reply a quiet peer has not ACKed is still there.
+      const held = new Set(own.map((x) => x.data));
+      assert.deepEqual(unackedReplies.map((d) => held.has(d)), [true, true, true], "the unACKed replies are still on the node");
+      const evictedOnNode = node.daemon.node.history({ signer: BOT_ACCOUNT }).filter((h) => h.reason === "evicted");
+      assert.ok(evictedOnNode.length > 0, "the allowance was really under pressure");
+      assert.ok(bot.events.some((e) => e.event === "BOT_STATEMENT_REFRESHED"), "protected statements were moved out of the way");
+      const lost = bot.events.filter((e) => e.event === "BOT_STATEMENT_EVICTED" && e.kind !== "ack");
+      assert.deepEqual(lost, [], "no unACKed reply or opener was pushed out");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_OUTBOUND_SUBMIT_FAILED").length, 0);
+    } catch (e) {
+      const interesting = /STATEMENT|OUTBOUND|ACK|ACCEPT|OPENER|REQUEST|FAILED|ERROR/;
+      console.error("BOT EVENTS", JSON.stringify(bot.events.filter((x) => interesting.test(x.event)).slice(-60)));
+      throw e;
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   test("public built-in direct brains start without an allowlist", async () => {
     const node = await startSandbox();
     const bots = [];

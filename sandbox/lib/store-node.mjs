@@ -41,8 +41,15 @@
 //     ed25519 are verified; ecdsa and onChain proofs are not modelled and are
 //     refused as `badProof` so a client cannot slip past the check.
 //
-// Not modelled (yet): per-account byte limits (`dataTooLarge`), global store
-// limits (`storeFull`).
+//   - Per-account data bytes, when `maxSizePerAccount` is set: the same
+//     eviction walk counts bytes too, and a statement bigger than the whole
+//     allowance (or one that cannot fit behind statements it does not
+//     outrank) is `rejected/dataTooLarge { submitted_size, available_size }`.
+//     With `serveAllowance` (an option, or `node.serveAllowance`), `state_getStorage` answers the account's
+//     `":statement_allowance:" ++ account` key with { max_count, max_size },
+//     as a People node does; otherwise that method is not found.
+//
+// Not modelled (yet): global store limits (`storeFull`).
 //
 // Usable as a module (start/stop from tests) or standalone:
 //   node lib/store-node.mjs --port 9944
@@ -137,6 +144,8 @@ export function startStoreNode({
   host = "127.0.0.1",
   allowances = null,
   maxCountPerAccount = DEFAULT_MAX_COUNT_PER_ACCOUNT,
+  maxSizePerAccount = null,
+  serveAllowance = false,
   pageSize = DEFAULT_PAGE_SIZE,
 } = {}) {
   const statements = []; // insertion order; the live reference tests assert on
@@ -156,7 +165,8 @@ export function startStoreNode({
     statements,
     // null = every signer may submit; a Set of signer hex = only those may.
     allowances,
-    limits: { maxCountPerAccount },
+    limits: { maxCountPerAccount, maxSizePerAccount },
+    serveAllowance,
     clock: { offsetMs: 0 },
   };
 
@@ -251,12 +261,24 @@ export function startStoreNode({
     // the `min_expiry` the client must beat.
     const own = statements.filter((s) => s.signer === stored.signer && !evicted.includes(s))
       .sort((a, b) => (a.expiry < b.expiry ? -1 : a.expiry > b.expiry ? 1 : 0));
+    const maxSize = node.limits.maxSizePerAccount;
+    const dataLen = (s) => s.data.length / 2;
+    if (maxSize != null && dataLen(stored) > maxSize) {
+      return { result: { status: "rejected", reason: "dataTooLarge", submitted_size: dataLen(stored), available_size: maxSize } };
+    }
+    let size = own.reduce((n, s) => n + dataLen(s), 0);
+    const fits = () => own.length - (evicted.length - (previous ? 1 : 0)) + 1 <= node.limits.maxCountPerAccount
+      && (maxSize == null || size + dataLen(stored) <= maxSize);
     for (const candidate of own) {
-      if (own.length - (evicted.length - (previous ? 1 : 0)) + 1 <= node.limits.maxCountPerAccount) break;
+      if (fits()) break;
       if (candidate.expiry >= stored.expiry) {
+        if (maxSize != null && size + dataLen(stored) > maxSize) {
+          return { result: { status: "rejected", reason: "dataTooLarge", submitted_size: dataLen(stored), available_size: Math.max(0, maxSize - size) } };
+        }
         return { result: { status: "rejected", reason: "accountFull", submitted_expiry: stored.expiry, min_expiry: candidate.expiry } };
       }
       evicted.push(candidate);
+      size -= dataLen(candidate);
     }
 
     const drop = matchingFault("drop", stored);
@@ -301,8 +323,20 @@ export function startStoreNode({
             "chainHead_v1_header", "chainHead_v1_storage", "chainHead_v1_stopOperation",
             "chainHead_v1_continue", "chainHead_v1_unpin",
             "chainSpec_v1_chainName", "chainSpec_v1_genesisHash", "chainSpec_v1_properties",
+            ...(node.serveAllowance ? ["state_getStorage"] : []),
           ],
         });
+      }
+      if (msg.method === "state_getStorage" && node.serveAllowance) {
+        const key = stripHex(String(msg.params?.[0] ?? ""));
+        const prefix = Buffer.from(":statement_allowance:").toString("hex");
+        if (!key.startsWith(prefix)) return reply(null);
+        const signer = key.slice(prefix.length);
+        if (node.allowances != null && !node.allowances.has(signer) && !node.allowances.has(`0x${signer}`)) return reply(null);
+        const value = Buffer.alloc(8);
+        value.writeUInt32LE(Math.min(node.limits.maxCountPerAccount, 0xffffffff), 0);
+        value.writeUInt32LE(Math.min(node.limits.maxSizePerAccount ?? 0xffffffff, 0xffffffff), 4);
+        return reply(`0x${value.toString("hex")}`);
       }
       if (msg.method === "chainSpec_v1_chainName") return reply("sandbox-statement-node");
       if (msg.method === "chainSpec_v1_genesisHash") return reply(`0x${"00".repeat(32)}`);

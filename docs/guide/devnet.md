@@ -239,7 +239,9 @@ runs. Endpoints come from PCF's production stack
 - The claim is signed in the mainnet signing context and carries the DotNS
   reservation, as on Paseo. The bot counts as registered only once DotNS lists
   it.
-- A lite person gets 15 statements and 50 KiB of statement allowance on
-  mainnet, much less than the testnets grant.
+- A lite person gets 15 statements and 51,200 bytes of statement allowance on
+  mainnet, much less than the testnets grant. The bot spends it with a budget
+  that never lets a new statement push out a reply a peer has not fetched;
+  see "The statement allowance" in `docs/explanation/protocol.md`.
 - The bot receives files and compacted messages from the profile's HOP nodes.
   Sending files is off: Bulletin storage on mainnet is not a faucet grant.

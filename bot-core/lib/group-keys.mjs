@@ -101,10 +101,13 @@ export const GROUP_EXPIRY_SECS = 14 * 86_400;
 const TIMESTAMP_OFFSET = 1_763_164_800;
 export const groupExpiryFactory = ({ now = () => Date.now() } = {}) => {
   let last = 0n;
-  return (attempt = 0) => {
+  const candidate = (attempt) => {
     const secs = Math.floor(now() / 1000);
     const next = (BigInt(secs + GROUP_EXPIRY_SECS) << 32n) | BigInt(Math.max(0, secs - TIMESTAMP_OFFSET) + attempt);
-    last = next > last ? next : last + 1n;
-    return last;
+    return next > last ? next : last + 1n;
   };
+  const factory = (attempt = 0) => { last = candidate(attempt); return last; };
+  // The priority the next statement will get, without taking it.
+  factory.peek = () => candidate(0);
+  return factory;
 };
