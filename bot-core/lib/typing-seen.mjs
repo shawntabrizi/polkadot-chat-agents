@@ -28,6 +28,12 @@
 //    consumed (or when the handling or turn ends, if that is later). A turn
 //    that never ends holds the seen at most maxTurnMs.
 //
+// The same seen has a second form, chat-spec RFC-0006 seen(SeenContent) -> 22,
+// which the phone apps show as "Seen". It names the last DISPLAYABLE message
+// (RFC-0006 "counted": not an edit) by its id and its own timestamp, so the
+// state keeps that one apart (seenReceipt). encodeSeen gets both and the peer,
+// and picks the form; it returns null when that form has nothing to name.
+//
 // A typing refresh is skipped while an earlier typing to the peer is still
 // un-ACKed: a peer that has not fetched the last hint gains nothing from the
 // next one, and every in-slot replacement spends one of the lane's extensions.
@@ -52,7 +58,9 @@ const defaultTimers = {
 };
 
 // enqueue(peerHex, opaque, { messageId, supersedes }) -> { submitted, delivered }
-//   (the outbound lane). encodeTyping / encodeSeen: the codec encoders.
+//   (the outbound lane). encodeTyping: the codec encoder. encodeSeen({ peerHex,
+//   messageId, timestamp, upTo, at, receipt }) -> opaque, or null to send none
+//   (receipt: { messageId, timestamp } of the last counted message, or null).
 // typing / seen: a boolean, or (peerHex) => boolean for a per-peer gate
 //   (spec 0013: only to a peer whose every device listed the kind).
 // stamp(peerHex) -> envelope timestamp. maxTurnMs: a turn that never ends
@@ -63,6 +71,7 @@ export const createTypingAndSeen = ({
   enqueue,
   encodeTyping,
   encodeSeen,
+  seenFormOf = () => undefined, // (peerHex) -> a label for the log
   makeId,
   stamp = () => Date.now(),
   now = () => Date.now(),
@@ -84,6 +93,7 @@ export const createTypingAndSeen = ({
         typingIds: new Set(), // our typing entries the peer has not ACKed yet
         seenTimer: null,
         seenUpTo: null,
+        seenReceipt: null, // RFC-0006: { messageId, timestamp } of the last counted message
         seenDue: false, // the window ended while the seen was held
         holds: 0, // messages from the peer still being handled
         seenIds: new Set(),
@@ -156,14 +166,18 @@ export const createTypingAndSeen = ({
     if (s.seenTimer) { timers.clear(s.seenTimer); s.seenTimer = null; }
     s.seenDue = false;
     const upTo = s.seenUpTo;
+    const receipt = s.seenReceipt;
     s.seenUpTo = null;
+    s.seenReceipt = null;
     if (!upTo) return;
     const at = now();
     const messageId = makeId();
-    const opaque = encodeSeen({ messageId, timestamp: stamp(peerHex), upTo, at });
+    const opaque = encodeSeen({ peerHex, messageId, timestamp: stamp(peerHex), upTo, at, receipt });
+    if (!opaque) return;
     // An older un-ACKed seen is redundant: upTo covers everything before it.
     put(peerHex, opaque, messageId, s.seenIds, "BOT_SEEN_FAILED");
-    log("BOT_SENT_SEEN", { to: peerHex, upTo, ...(piggyback ? { withMessage: true } : {}) });
+    const form = seenFormOf(peerHex);
+    log("BOT_SENT_SEEN", { to: peerHex, upTo, ...(form ? { form } : {}), ...(piggyback ? { withMessage: true } : {}) });
   };
 
   // The window of a pending seen ended. Held (a message still being handled,
@@ -222,10 +236,13 @@ export const createTypingAndSeen = ({
     // handling ends (for a bridge, when the message is handed off; the turn
     // then holds the seen). Without a reply or a turn, the seen goes alone
     // at SEEN_INTERVAL_MS after this call or at the release, if later.
-    consumed(peerHex, messageId) {
+    // timestamp: the message's own (RFC-0006 names it); counted: false for a
+    // message RFC-0006 does not count (an edit), which moves only upTo.
+    consumed(peerHex, messageId, { timestamp = null, counted = true } = {}) {
       if (!messageId || !seenOn(peerHex)) return () => {};
       const s = stateFor(peerHex);
       s.seenUpTo = messageId;
+      if (counted) s.seenReceipt = { messageId, timestamp: timestamp ?? 0 };
       s.holds += 1;
       let released = false;
       const release = () => {

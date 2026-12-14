@@ -87,7 +87,7 @@ under `/api` (S4 answer 6; the bare paths were dropped in S5):
 | node | `GET /node` (url, stats), `GET /wire?topic=&signer=&peer=` (decoded statements), `POST /node/restart` |
 | directory | `GET/POST /accounts`, `POST /accounts/:id/register` (username, identifier key, allowance), `GET /consumers/:account` (what bot-core reads) |
 | personas | `POST /personas` (name, devices), `GET /personas/:name`, `POST /personas/:name/devices` |
-| requests | `POST /personas/:name/requests` (to), `GET /personas/:name/requests`, `POST /personas/:name/requests/:id/accept|decline` |
+| requests | `POST /personas/:name/requests` (to, optional requestId), `GET /personas/:name/requests`, `POST /personas/:name/requests/:id/accept|decline`, `POST /personas/:name/requests/:id/cancel` (to, optional force; RFC-0007) |
 | messages | `POST /personas/:name/rooms/:peer/messages` (text, replyTo, edit, react), `GET /personas/:name/rooms/:peer` (messages with status), `POST .../read` |
 | faults | `POST /faults` (kind, match, count), `DELETE /faults/:id`, `POST /clock` (offset) |
 | events | `GET /events` (WS or SSE): every state change and every wire event |

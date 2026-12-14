@@ -1285,6 +1285,38 @@ describe("transport e2e", { concurrency: 8 }, () => {
     }
   });
 
+  // chat-spec RFC-0007: a cancel that comes first leaves a tombstone, so the
+  // copy found later is never accepted; a cancel after the accept is ignored.
+  test("request cancel: tombstone before the copy, ignored after the accept", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir });
+    try {
+      const alice = await startPersona(node);
+      const cancelled = crypto.randomUUID();
+      await alice.api("POST", `/personas/alice/requests/${cancelled}/cancel`, { to: BOT_USERNAME });
+      const tomb = await bot.waitFor((e) => e.event === "BOT_REQUEST_CANCELLED", { label: "BOT_REQUEST_CANCELLED" });
+      assert.deepEqual([tomb.requestId, tomb.state], [cancelled, "unknown"]);
+      await alice.api("POST", "/personas/alice/requests", { to: BOT_USERNAME, welcome: "cancelled hello", requestId: cancelled });
+      // A live request on the same sweep path is accepted: the bot did look.
+      const live = await alice.open("live hello");
+      assert.ok(bot.events.some((e) => e.event === "BOT_RECEIVED_OPENER" && e.requestId === live.requestId));
+      await new Promise((r) => setTimeout(r, 3000)); // more than one sweep
+      assert.equal(bot.events.filter((e) => e.event === "BOT_RECEIVED_OPENER" && e.requestId === cancelled).length, 0, "the cancelled id is never accepted");
+      const row = (await alice.api("GET", "/personas/alice/requests")).find((r) => r.requestId === cancelled);
+      assert.equal(row.status, "pending", "no accept reached the sender");
+      // After the accept: the chat holds the welcome and the reply, so ignored.
+      await alice.api("POST", `/personas/alice/requests/${live.requestId}/cancel`, { to: BOT_USERNAME, force: true });
+      const ignored = await bot.waitFor((e) => e.event === "BOT_REQUEST_CANCEL_IGNORED", { label: "BOT_REQUEST_CANCEL_IGNORED" });
+      assert.deepEqual([ignored.requestId, ignored.reason], [live.requestId, "accepted"]);
+      assert.equal(bot.events.filter((e) => e.event === "BOT_OPENER_DECODE_FAILED").length, 0);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   // Spec 0005 (revision 2026-09-23) with the default extensions: no typing
   // (a 1:1 message must cost one submission), the seen rides in the answer's
   // statement, the client's own "working" state (botInfo) replaces the early
@@ -1308,15 +1340,19 @@ describe("transport e2e", { concurrency: 8 }, () => {
     try {
       const isAnswer = (m) => textOf(m).startsWith("typed answer");
       const alice = await startPersona(node);
-      await alice.open("typing opener");
+      const opened = await alice.open("typing opener");
       await alice.reply(isAnswer, { label: "the first answer" });
-      // Spec 0013: seen and botInfo (the client's working state) only once
-      // the peer listed them; a baseline peer gets neither.
-      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_SEEN").length, 0, "no seen to a baseline peer");
+      // A baseline peer (a phone) gets the RFC-0006 seen (kind 22) of its
+      // request, with the answer; spec 0013 holds back the rest (241, botInfo)
+      // until the peer lists them.
+      const phoneSeen = bot.events.filter((e) => e.event === "BOT_SENT_SEEN");
+      assert.equal(phoneSeen.length, 1, "one seen to a baseline peer");
+      assert.deepEqual([phoneSeen[0].form, phoneSeen[0].upTo, phoneSeen[0].withMessage], ["rfc0006", opened.requestId, true]);
       await alice.advertise(bot);
       const second = await alice.send("second question");
       const seen = await bot.waitFor((e) => e.event === "BOT_SENT_SEEN" && e.upTo === second.messageId, { label: "the seen for the second question" });
       assert.equal(seen.to, alice.accountHex);
+      assert.equal(seen.form, "spec0005", "a peer that lists 241 gets the desktop form");
       assert.equal(seen.withMessage, true, "a 2 s turn: the seen waited for the answer and rode with it");
       await waitFor(async () => (await alice.incoming()).filter(isAnswer).length === 2, { label: "the second answer" });
       assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_TYPING").length, 0, "a bot sends no typing by default");

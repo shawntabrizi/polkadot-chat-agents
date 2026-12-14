@@ -80,7 +80,12 @@ export const RequestContentV2 = Struct({
   welcomeMessage: Option(RichTextContent),
 });
 
-export const VersionedRequestContent = Enum({ v1: RequestContentV1, v2: RequestContentV2 });
+/** chat-spec RFC-0007: the sender withdraws request `messageId`. */
+export const CANCEL_PROOF_CONTEXT = "mds-chat-request-cancel";
+export const CancelProofPayload = Struct({ identityAccountId: AccountIdCodec, requestId: str, context: str });
+export const RequestContentCancel = Struct({ identityProof: IdentityProof });
+
+export const VersionedRequestContent = Enum({ v1: RequestContentV1, v2: RequestContentV2, cancel: RequestContentCancel });
 export const RequestMessage = Struct({ messageId: str, timestamp: u64, content: VersionedRequestContent });
 
 export const StatementProofCodec = Enum({
@@ -126,7 +131,7 @@ export const sendChatRequest = async (params) => {
     context: IDENTITY_PROOF_CONTEXT,
   }));
 
-  const requestId = randomId();
+  const requestId = params.requestId ?? randomId();
   const timestamp = Date.now();
   const message = {
     messageId: requestId,
@@ -142,6 +147,40 @@ export const sendChatRequest = async (params) => {
     },
   };
 
+  await submitRequestMessage(params, message, { ephemeralPrivateKey, ephemeralPublicKey, envelopeSecret, signer, day: currentDay.day });
+  return { requestId, timestamp };
+};
+
+/**
+ * chat-spec RFC-0007: a cancel of request `requestId`, enveloped and signed
+ * like a request. The real apps put it on the copy's channel so it replaces
+ * the copy; this sandbox gives every statement its own channel, so the cancel
+ * stands beside the copy (the receiver's tombstone covers both orders).
+ */
+export const sendChatRequestCancel = async (params) => {
+  const currentDay = getCurrentDay();
+  if (!currentDay) throw new Error("current time is before the chat request epoch");
+  const ephemeralPrivateKey = x25519.utils.randomSecretKey();
+  const ephemeralPublicKey = x25519.getPublicKey(ephemeralPrivateKey);
+  const envelopeSecret = x25519.getSharedSecret(ephemeralPrivateKey, params.recipientChatPublicKey);
+  const signer = deriveSr25519PublicKey(params.senderDeviceSeed);
+  const identitySecret = x25519.getSharedSecret(params.senderIdentityChatPrivateKey, params.recipientChatPublicKey);
+  const proof = khash(identitySecret, CancelProofPayload.enc({
+    identityAccountId: params.senderIdentityAccountId,
+    requestId: params.requestId,
+    context: CANCEL_PROOF_CONTEXT,
+  }));
+  const timestamp = Date.now();
+  const message = {
+    messageId: params.requestId,
+    timestamp: BigInt(timestamp),
+    content: { tag: "cancel", value: { identityProof: { identityAccountId: params.senderIdentityAccountId, proof } } },
+  };
+  await submitRequestMessage(params, message, { ephemeralPrivateKey, ephemeralPublicKey, envelopeSecret, signer, day: currentDay.day });
+  return { requestId: params.requestId, timestamp };
+};
+
+const submitRequestMessage = async (params, message, { ephemeralPublicKey, envelopeSecret, signer, day }) => {
   const signature = signWithSr25519Secret(params.senderDeviceSeed, ProofPayload.enc({ message, requestAcceptorId: params.recipientAccountId }));
   const encrypted = createEncryption(envelopeSecret).encrypt(RemoteModel.enc({ message, proof: { tag: "sr25519", value: { signature, signer } } }));
   if (encrypted.isErr()) throw encrypted.error;
@@ -152,7 +191,7 @@ export const sendChatRequest = async (params) => {
     prover: createSr25519Prover(params.senderDeviceSeed),
     allocator: params.allocator,
     channel,
-    topics: [computeAllPeerTopic(params.recipientAccountId), computePaginationTopic(params.recipientAccountId, currentDay.day), channel],
+    topics: [computeAllPeerTopic(params.recipientAccountId), computePaginationTopic(params.recipientAccountId, day), channel],
     data: EncryptedRemoteModel.enc({ encryptionPubKey: ephemeralPublicKey, encryptedData: encrypted.value }),
     retry: {
       attempts: 2,
@@ -162,7 +201,6 @@ export const sendChatRequest = async (params) => {
     },
   });
   if (result.isErr()) throw result.error;
-  return { requestId, timestamp };
 };
 
 // bot-core wraps the envelope in one more `Bytes()`; the apps do not. A raw
@@ -204,6 +242,11 @@ export const decodeChatRequest = (data, ownAccountId, ownIdentityChatPrivateKey)
     }
 
     const { content } = remote.message;
+    // RFC-0007 cancels go to the bot in these tests; a persona does not act on one.
+    if (content.tag === "cancel") {
+      log("REQUEST_DROPPED", { reason: "cancel_not_supported", requestId: remote.message.messageId });
+      return null;
+    }
     const base = {
       requestId: remote.message.messageId,
       timestamp: Number(remote.message.timestamp),

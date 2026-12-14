@@ -28,7 +28,7 @@ import {
 
 import { bytesEqual, bytesToHex, hexToBytes, log, randomId } from "./bytes.mjs";
 import { isUsablePeerDevice } from "./device.mjs";
-import { intakeRequestStatement, sendChatRequest, subscribeToIncomingRequests } from "./requests.mjs";
+import { intakeRequestStatement, sendChatRequest, sendChatRequestCancel, subscribeToIncomingRequests } from "./requests.mjs";
 
 // ── Content: wire <-> rows ───────────────────────────────────────────────
 // Inbound is an effect, not always a message: a reaction or an edit changes
@@ -644,9 +644,10 @@ export const createChatEngine = ({ identity, deviceKeys, deviceIndex, state, sta
 
   return {
     deviceIndex,
-    sendRequest: async (peer, welcomeMessage) => {
+    sendRequest: async (peer, welcomeMessage, { requestId: fixedId } = {}) => {
       if (bytesToHex(peer.accountId) === ownAccount) throw new Error("cannot chat with yourself");
       const { requestId, timestamp } = await sendChatRequest({
+        requestId: fixedId,
         recipientAccountId: peer.accountId,
         recipientChatPublicKey: peer.chatPublicKey,
         senderIdentityAccountId: identity.identityAccountId,
@@ -673,6 +674,32 @@ export const createChatEngine = ({ identity, deviceKeys, deviceIndex, state, sta
       ensureChannel(peer.accountId, peer.chatPublicKey);
       emit("request_sent", { peer: bytesToHex(peer.accountId), requestId });
       return { requestId, timestamp };
+    },
+
+    /**
+     * RFC-0007: withdraw request `requestId` to `peer`. A request this device
+     * sent becomes `cancelled`; an id it never sent (a test of a cancel that
+     * reaches the receiver before its copy) is cancelled on the wire only.
+     */
+    // force: send even when this device already saw the accept (a test of a
+    // cancel that crossed the accept on the wire); the local row is kept.
+    cancelRequest: async (peer, requestId, { force = false } = {}) => {
+      const request = state.requests.get(requestId);
+      const pending = request?.direction === "outgoing" && request.status === "pending";
+      if (request && !pending && !force) throw new Error(`request ${requestId} is not a pending outgoing request`);
+      const result = await sendChatRequestCancel({
+        requestId,
+        recipientAccountId: peer.accountId,
+        recipientChatPublicKey: peer.chatPublicKey,
+        senderIdentityAccountId: identity.identityAccountId,
+        senderIdentityChatPrivateKey: identity.identityChatPrivateKey,
+        senderDeviceSeed: deviceKeys.statementSeed,
+        statementStore,
+        allocator,
+      });
+      if (pending) state.requests.update(requestId, { status: "cancelled", device: deviceIndex });
+      emit("request_cancelled", { peer: bytesToHex(peer.accountId), requestId });
+      return result;
     },
 
     acceptRequest: async (requestId) => {

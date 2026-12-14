@@ -383,7 +383,8 @@ export function createPersona({ name, devices = 1, identity = mintIdentityKeys()
     },
     device,
     // Commands run on one device, like a person tapping on one phone.
-    request: (peer, welcome, { device: index = 1 } = {}) => device(index).engine.sendRequest(peer, welcome),
+    request: (peer, welcome, { device: index = 1, requestId } = {}) => device(index).engine.sendRequest(peer, welcome, { requestId }),
+    cancelRequest: (peer, requestId, { device: index = 1, force = false } = {}) => device(index).engine.cancelRequest(peer, requestId, { force }),
     accept: (requestId, { device: index = 1 } = {}) => device(index).engine.acceptRequest(requestId),
     decline: (requestId, { device: index = 1 } = {}) => device(index).engine.declineRequest(requestId),
     send: (peer, content, { device: index = 1 } = {}) => device(index).engine.sendMessage(normHex(peer), content),

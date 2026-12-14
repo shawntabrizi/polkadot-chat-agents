@@ -10,7 +10,7 @@ import { parseProtocolExtensions } from "../lib/message-deletion.mjs";
 import { createOutboundLanes } from "../lib/outbound-lanes.mjs";
 import {
   decodeOpaqueMessageAt,
-  encodeOpaqueSeenMessage,
+  encodeOpaqueSeenMessage, encodeOpaqueSeenReceiptMessage,
   encodeOpaqueTextMessage,
   encodeOpaqueTypingMessage,
 } from "../vendor/app-chat-codec.mjs";
@@ -430,4 +430,32 @@ test("seen per peer: none to a baseline peer, the reply-riding seen to a capable
   s.signals.replyGoingOut("carol");
   s.clock.advance(60_000);
   assert.deepEqual(s.sent.map((e) => [e.peerHex, e.m.kind, e.m.upTo]), [["carol", "seen", "M-CAROL"]]);
+});
+
+// chat-spec RFC-0006: the phone form names the last COUNTED message by its id
+// and its own timestamp; an edit moves only the desktop form's upTo.
+const receiptEncoder = ({ messageId, timestamp, receipt }) => (receipt
+  ? encodeOpaqueSeenReceiptMessage({ messageId, timestamp, seenMessageId: receipt.messageId, seenTimestamp: receipt.timestamp })
+  : null);
+
+test("RFC-0006 form: the receipt names the last counted message and its timestamp, and rides the reply", () => {
+  const s = makeSignals({ encodeSeen: receiptEncoder, seenFormOf: () => "rfc0006" });
+  s.signals.consumed("bob", "M1", { timestamp: 1000 })();
+  s.signals.consumed("bob", "EDIT", { timestamp: 2000, counted: false })();
+  s.signals.replyGoingOut("bob");
+  assert.equal(s.sent.length, 1);
+  assert.deepEqual([s.sent[0].m.kind, s.sent[0].m.seenMessageId, s.sent[0].m.seenTimestamp], ["seenReceipt", "M1", 1000]);
+  const ev = s.events.find((e) => e.event === "BOT_SENT_SEEN");
+  assert.deepEqual([ev.upTo, ev.form, ev.withMessage], ["EDIT", "rfc0006", true]);
+});
+
+test("RFC-0006 form: nothing counted since the last receipt sends nothing", () => {
+  const s = makeSignals({ encodeSeen: receiptEncoder });
+  s.signals.consumed("bob", "M1", { timestamp: 1000 })();
+  s.signals.replyGoingOut("bob");
+  assert.equal(s.sent.length, 1);
+  s.signals.consumed("bob", "EDIT", { timestamp: 2000, counted: false })();
+  s.signals.replyGoingOut("bob");
+  assert.equal(s.sent.length, 1, "an edit alone is no advance");
+  assert.equal(s.events.filter((e) => e.event === "BOT_SENT_SEEN").length, 1);
 });

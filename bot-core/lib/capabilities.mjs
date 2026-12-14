@@ -26,8 +26,11 @@ import { CAPABILITY_FEATURES, FILE_VARIANTS, HOP_DIALECTS } from "../vendor/app-
 
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
-// 0013 "The baseline set": base spec v0.16 kinds and mds DeviceChatAccepted.
-export const BASELINE_KINDS = Object.freeze([0, 1, 2, 4, 5, ...range(7, 18), 20]);
+// 0013 "The baseline set": base spec v0.16 kinds and mds DeviceChatAccepted,
+// plus seen (22, chat-spec RFC-0006, base spec v0.18): both phone apps decode
+// it since their 2026-12-10/11 production builds, and an older build shows a
+// placeholder, which RFC-0006 accepts.
+export const BASELINE_KINDS = Object.freeze([0, 1, 2, 4, 5, ...range(7, 18), 20, 22]);
 export const BASELINE = Object.freeze({
   kinds: new Set(BASELINE_KINDS),
   fileVariants: new Set([FILE_VARIANTS.p2pMixnet]),
@@ -42,11 +45,11 @@ export const EXTENSION_KINDS = Object.freeze({
 
 // Kinds bot-core decodes and acts on, whatever it sends: text, contactAdded,
 // reactions, reply, edited, leftChat, the accept and device kinds, richText,
-// coinageSend, deleted, typing, seen, buttons, buttonPress, botInfo,
+// coinageSend, deleted, seen (22, RFC-0006), typing, seen, buttons, buttonPress, botInfo,
 // transactionReference, kind 250 (read only, 0014 Transition) and 252. Calls
 // (8-11) are declined, so their bits are clear (0013: "a bot without calls
 // clears 8-11"). Group kinds 246-249 only with the `groups` extension.
-const RECEIVED_KINDS = Object.freeze([0, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 20, 21, 240, 241, 242, 243, 244, 245, 250, 252]);
+const RECEIVED_KINDS = Object.freeze([0, 3, 4, 5, 7, 12, 13, 14, 15, 16, 17, 18, 20, 21, 22, 240, 241, 242, 243, 244, 245, 250, 252]);
 const GROUP_KINDS = Object.freeze([246, 247, 248, 249]);
 
 // The bot's own set, or null when it sends none: BOT_PROTOCOL_EXTENSIONS=none
