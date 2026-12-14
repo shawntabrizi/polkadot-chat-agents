@@ -7,6 +7,15 @@
 //                                   container (65 bytes, 0x-hex) or null
 //   usernameOwner(name)          -> the account (0x-hex) that owns a username,
 //                                   or null
+//   dotnsName(accountHex)        -> optional: the account's DotNS name on Asset Hub
+//                                   (`DotnsGateway.AccountNames`), { label,
+//                                   chatKey } or null. Present only where the
+//                                   network has DotNS; the app finds a peer
+//                                   only through it
+//   signingContext()             -> the 32 bytes the People runtime prefixes to
+//                                   a message before it checks an account's
+//                                   signature (`PeopleLite.SigningContext`),
+//                                   or null when it checks the plain message
 //
 // Two implementations of the same contract: the chain through papi
 // (`Resources.Consumers`, `Resources.UsernameOwnerOf`) and the local sandbox
@@ -25,6 +34,10 @@
 // Registration is deliberately NOT part of the read contract. On a real
 // network it goes through the identity backend (lib/register.mjs); the
 // sandbox directory registers directly (`register`), which only it exposes.
+// The signing context is in the contract because a claim's signatures must
+// be made the way the runtime will check them: Paseo Next's People runtime
+// (3006000) checks `context ++ message`, Products Devnet's the message alone,
+// and the sandbox checks no signatures at all.
 
 import { Binary } from "polkadot-api";
 import { ss58Address, ss58Decode } from "@polkadot-labs/hdkd-helpers";
@@ -47,6 +60,32 @@ const normHex = (hex) => `0x${String(hex).trim().replace(/^0x/i, "").toLowerCase
 // papi hands fixed-size storage values back as Binary; older descriptors as hex.
 const binaryHex = (value) => (typeof value === "string" ? value : typeof value?.asHex === "function" ? value.asHex() : value instanceof Uint8Array ? `0x${bytesToHex(value)}` : String(value));
 const binaryText = (value) => (value == null ? null : typeof value === "string" ? value : typeof value?.asText === "function" ? value.asText() : value instanceof Uint8Array ? new TextDecoder().decode(value) : null);
+const binaryBytes = (value) => {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value?.asBytes === "function") return value.asBytes();
+  if (typeof value === "string" && /^0x([0-9a-f]{2})*$/i.test(value)) return hexToBytes(value);
+  return null;
+};
+
+/**
+ * The `dotnsName` read: `DotnsGateway.AccountNames` through an Asset Hub api
+ * (papi unsafe api: no descriptors are vendored for Asset Hub). The app reads
+ * the lite entry's chat key (`liteChatKey`) and shows the full label first,
+ * the lite label otherwise; an entry without a chat key cannot be messaged.
+ */
+export function createDotnsNameReader(assetHubApi, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  if (assetHubApi?.query?.DotnsGateway?.AccountNames == null) throw new Error("createDotnsNameReader needs an Asset Hub api with DotnsGateway");
+  return async (accountHex) => {
+    const address = ss58Address(hexToBytes(accountHex), 42);
+    const record = await withTimeout(assetHubApi.query.DotnsGateway.AccountNames.getValue(address), timeoutMs, "DotNS name lookup");
+    const lite = record?.lite ?? null;
+    const full = record?.full ?? null;
+    const chat = lite?.chat ?? full?.chat ?? null;
+    const label = binaryText(full?.label) ?? binaryText(lite?.label);
+    if (label == null || chat == null) return null;
+    return { label, chatKey: normHex(binaryHex(chat)) };
+  };
+}
 
 /** A `Consumers` value in the shape the read contract promises. */
 export function decodeConsumer(accountHex, value) {
@@ -79,6 +118,18 @@ export function createChainDirectory(peopleApi, { timeoutMs = DEFAULT_TIMEOUT_MS
         timeoutMs, "username lookup");
       if (typeof owner !== "string" || owner === "") return null;
       return normHex(bytesToHex(ss58Decode(owner)[0]));
+    },
+    // Read through the static api, which decodes a constant straight from the
+    // runtime's metadata: the generated descriptors predate the constant, and
+    // a typed constant read refuses an entry they lack. Loading the runtime
+    // can fail (that throws); once it is loaded, an absent pallet or constant
+    // is a runtime that signs plain.
+    async signingContext() {
+      const runtime = await withTimeout(peopleApi.getStaticApis(), timeoutMs, "runtime constants");
+      let value;
+      try { value = runtime.constants.PeopleLite.SigningContext; } catch { return null; }
+      const bytes = binaryBytes(value);
+      return bytes?.length === 32 ? bytes : null;
     },
   };
   return directory;
@@ -114,6 +165,10 @@ export function createSandboxDirectory(url, { timeoutMs = DEFAULT_TIMEOUT_MS } =
       const entry = await call("GET", `/api/usernames/${encodeURIComponent(String(name))}`);
       return entry?.account == null ? null : normHex(entry.account);
     },
+    /** The sandbox checks no account signatures: a claim made against it signs plain. */
+    async signingContext() {
+      return null;
+    },
     /**
      * The sandbox's `register_lite_person`: username + identifier key +
      * statement allowance in one call, plus the Bulletin authorization for
@@ -138,8 +193,18 @@ export function createSandboxDirectory(url, { timeoutMs = DEFAULT_TIMEOUT_MS } =
  * where `renamed` says the chain's username differs from the one given
  * (a re-registration made elsewhere). A transport failure throws.
  */
+// `findable` is false when the network has DotNS and it does not list the
+// account (the app cannot find the bot), true when it does, and null where
+// the network has no DotNS.
 export async function registrationOnChain(directory, { account, username = null }) {
   const consumer = await directory.consumerOf(account);
   if (!consumer) return { onChain: false };
-  return { onChain: true, ...consumer, renamed: username != null && consumer.username != null && consumer.username !== username };
+  const dotns = typeof directory.dotnsName === "function" ? await directory.dotnsName(account) : undefined;
+  return {
+    onChain: true,
+    ...consumer,
+    renamed: username != null && consumer.username != null && consumer.username !== username,
+    findable: dotns === undefined ? null : dotns != null,
+    ...(dotns ? { dotnsLabel: dotns.label } : {}),
+  };
 }

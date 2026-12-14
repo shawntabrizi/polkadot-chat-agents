@@ -16,13 +16,16 @@ import {
   acquireIdentitySession,
   canonicalUsername,
   deriveIdentityKeys,
+  dotnsReservationMessage,
   obtainIdentitySession,
   proofOfComputeWork,
   redeemIdentityVoucher,
   registerIdentity,
+  registrationQueueStanding,
   reregisterIdentity,
   searchUsernames,
   solveProofOfCompute,
+  waitForAttestation,
 } from "../lib/register.mjs";
 
 const concatBytes = (...parts) => {
@@ -303,6 +306,183 @@ test("username registration sends the acquired bearer token on the protected wri
   assert.equal(verifySr25519(resourcesPayload, consumerSignature, wallet.publicKey), true);
 });
 
+// ── Signatures in the People runtime's signing context ──────────────────
+//
+// Golden vectors from a fixed mnemonic (the Substrate dev phrase): its
+// //wallet account and identifier key are fixed, so every signed message is
+// spelled out here byte for byte. sr25519 signatures are randomized, so the
+// signatures are checked by verification against those messages.
+const DEV_PHRASE = "bottom drive obey lake curtain smoke basket hold race lonely fit walk";
+const DEV_ACCOUNT = "846ad7491005d841a9eaae6b4a6983144c72309c474087d82ee9b20f77a2136d";
+const DEV_IDENTIFIER_KEY = `0092eeed6b81dbad7601ceebea2ff74cf52527027a2e5484f2c113f84cb68a4d54${"00".repeat(32)}`;
+// `PeopleLite.SigningContext` on Paseo Next (next-people-paseo 3006000).
+const PASEO_SIGNING_CONTEXT = "50a0143eac8dc44969947d41ad201c0717c0456425b2631fefdcfbd7b2b23d62";
+const ATTESTER = "33".repeat(32);
+const MEMBER_KEY = "22".repeat(32);
+const hexBytes = (hex) => new Uint8Array(Buffer.from(hex.replace(/^0x/, ""), "hex"));
+// "pop:people-lite:register using" ++ account ++ ring VRF key
+const GOLDEN_CANDIDATE_MESSAGE = `706f703a70656f706c652d6c6974653a7265676973746572207573696e67${DEV_ACCOUNT}${MEMBER_KEY}`;
+// account ++ attester ++ identifier key ++ Vec("goldenbot") ++ None
+const GOLDEN_CONSUMER_MESSAGE = `${DEV_ACCOUNT}${ATTESTER}${DEV_IDENTIFIER_KEY}24676f6c64656e626f7400`;
+// Vec("pop:dotns-gateway:reserve") ++ account ++ attester ++ Vec("goldenbot") ++ Vec(identifier key) ++ None ++ u64 1765000000
+const GOLDEN_DOTNS_MESSAGE = `64706f703a646f746e732d676174657761793a72657365727665${DEV_ACCOUNT}${ATTESTER}24676f6c64656e626f740501${DEV_IDENTIFIER_KEY}0040c3336900000000`;
+
+// A proof helper that answers like the wasm one and records each message it
+// is asked to prove (argv: lite-person <entropy> <message>).
+function recordingProofHelper(dir) {
+  const helper = path.join(dir, "proof-helper.mjs");
+  const log = path.join(dir, "proved.log");
+  fs.writeFileSync(helper, `#!/usr/bin/env node\nimport fs from "node:fs";\nfs.appendFileSync(${JSON.stringify(log)}, process.argv[4] + "\\n");\nprocess.stdout.write(JSON.stringify({ memberKey: "0x${MEMBER_KEY}", proofOfOwnership: "0xproof" }));\n`, { mode: 0o700 });
+  return { helper, proved: () => fs.readFileSync(log, "utf8").trim().split("\n") };
+}
+
+async function claimWith(signingContext) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-context-test-"));
+  const { helper, proved } = recordingProofHelper(temp);
+  const requests = [];
+  const fetchImpl = async (url, options) => {
+    requests.push({ url: String(url), options });
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${ATTESTER}` }), { status: 200 });
+    return new Response(JSON.stringify({ base_username: "goldenbot", digits: "07", username: "goldenbot.07", registrationOutcome: "QUEUED", queue: { queuePosition: 4, group: 1, estimatedIterationsRemaining: 2 } }), { status: 202 });
+  };
+  try {
+    const result = await registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext, bandersnatchBin: helper, fetchImpl, now: () => 1_765_000_000_123 });
+    return { result, body: JSON.parse(requests.at(-1).options.body), proved: proved() };
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+const signed = (signatureHex, messageHex) => verifySr25519(hexBytes(messageHex), hexBytes(signatureHex), hexBytes(DEV_ACCOUNT));
+
+test("a claim signs both account messages after the People signing context when the chain has one, and reserves the name on dotNS", async () => {
+  const { result, body, proved } = await claimWith(hexBytes(PASEO_SIGNING_CONTEXT));
+  assert.equal(body.candidateAccountId, "5F4Kv6oiVYwnpVT1fQh89NZWwCwtQwgz379ScQvy21Ycjyoc", "the dev phrase's //wallet account");
+  assert.equal(body.identifierKey, `0x${DEV_IDENTIFIER_KEY}`);
+  assert.equal(body.username, "goldenbot", "the base is claimed; the backend picks the digits");
+  assert.equal(signed(body.candidateSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CANDIDATE_MESSAGE), true);
+  assert.equal(signed(body.candidateSignature, GOLDEN_CANDIDATE_MESSAGE), false, "not over the plain message");
+  assert.equal(signed(body.consumerRegistrationSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CONSUMER_MESSAGE), true);
+  assert.equal(signed(body.consumerRegistrationSignature, GOLDEN_CONSUMER_MESSAGE), false, "not over the plain message");
+  // The ring-VRF proof is not an account signature: it covers the plain message.
+  assert.deepEqual(proved, [`0x706f703a70656f706c652d6c6974653a7265676973746572207573696e67${DEV_ACCOUNT}${"00".repeat(32)}`, `0x${GOLDEN_CANDIDATE_MESSAGE}`]);
+  assert.equal(body.proofOfOwnership, "0xproof");
+  // The dotNS reservation: signed now (unix seconds, a JSON integer), in the same context.
+  assert.deepEqual(Object.keys(body.dotns).sort(), ["signature", "signedAt"]);
+  assert.equal(body.dotns.signedAt, 1_765_000_000);
+  assert.equal(signed(body.dotns.signature, PASEO_SIGNING_CONTEXT + GOLDEN_DOTNS_MESSAGE), true);
+  assert.equal(signed(body.dotns.signature, GOLDEN_DOTNS_MESSAGE), false);
+  assert.deepEqual([result.username, result.outcome, result.queue], ["goldenbot.07", "QUEUED", { position: 4, group: 1, estimatedIterationsRemaining: 2 }]);
+  // The context is a 32-byte value; anything else is refused before any request.
+  await assert.rejects(registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", signingContext: new Uint8Array(31), fetchImpl: async () => { throw new Error("no request expected"); } }), /signing context is 32 bytes \(got 31\)/);
+});
+
+test("a claim signs the plain messages and asks for no dotNS reservation when the chain has no signing context", async () => {
+  const { result, body, proved } = await claimWith(null);
+  assert.equal(signed(body.candidateSignature, GOLDEN_CANDIDATE_MESSAGE), true);
+  assert.equal(signed(body.candidateSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CANDIDATE_MESSAGE), false);
+  assert.equal(signed(body.consumerRegistrationSignature, GOLDEN_CONSUMER_MESSAGE), true);
+  assert.equal(signed(body.consumerRegistrationSignature, PASEO_SIGNING_CONTEXT + GOLDEN_CONSUMER_MESSAGE), false);
+  assert.equal(proved.at(-1), `0x${GOLDEN_CANDIDATE_MESSAGE}`);
+  assert.equal("dotns" in body, false);
+  assert.equal(result.username, "goldenbot.07");
+});
+
+test("the dotNS reservation message matches the backend's golden vector", () => {
+  // device-uniqueness-backend-community crates/device-attestation/src/dotns.rs
+  // `reservation_message_matches_the_golden_vectors` (reserved name None).
+  const candidate = hexBytes("f68c00ac42085e1cc2624a084793d65f83be81149170f6a1460f2cdd3916fc4e");
+  const message = dotnsReservationMessage({
+    accountId: candidate,
+    attester: Uint8Array.from({ length: 32 }, (_, i) => i + 1),
+    identifierKey: Uint8Array.from({ length: 65 }, (_, i) => (i * 3) % 251),
+    base: "goldenname",
+    signedAt: 1_750_000_000,
+  });
+  assert.equal(Buffer.from(message).toString("hex"), "64706f703a646f746e732d676174657761793a72657365727665f68c00ac42085e1cc2624a084793d65f83be81149170f6a1460f2cdd3916fc4e0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2028676f6c64656e6e616d650501000306090c0f1215181b1e2124272a2d303336393c3f4245484b4e5154575a5d606366696c6f7275787b7e8184878a8d909396999c9fa2a5a8abaeb1b4b7babdc00080e14e6800000000");
+  // The backend's golden signature (plain form) verifies over it.
+  assert.equal(verifySr25519(message, hexBytes("f6ea04a6f4dcd733f0a092a9a56a95702a351542fc9ea98e8d0025a7e1babf1923c3cbe21d56065daf3321c4955fb01b4e507f4142375168ddf2d6792332e780"), candidate), true);
+});
+
+test("PAYMENT_REQUIRED is a final refusal: registerIdentity rejects and reregisterIdentity reports it without a second claim", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-declined-test-"));
+  const helper = fakeProofHelper(temp);
+  let claims = 0;
+  const fetchImpl = async (url) => {
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${ATTESTER}` }), { status: 200 });
+    claims += 1;
+    return new Response(JSON.stringify({ registrationOutcome: "PAYMENT_REQUIRED" }), { status: 200 });
+  };
+  try {
+    await assert.rejects(registerIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot", backendUrl: "https://identity.example.test", bandersnatchBin: helper, fetchImpl }), (error) => {
+      assert.match(error.message, /declined this registration \(PAYMENT_REQUIRED\)/);
+      assert.equal(error.registrationOutcome, "PAYMENT_REQUIRED");
+      return true;
+    });
+    const contexts = [];
+    const directory = { identifierKeyFor: async () => null, signingContext: async () => { contexts.push(PASEO_SIGNING_CONTEXT); return hexBytes(PASEO_SIGNING_CONTEXT); } };
+    claims = 0;
+    const refused = await reregisterIdentity({ mnemonic: DEV_PHRASE, username: "goldenbot.78", backendUrl: "https://identity.example.test", directory, bandersnatchBin: helper, fetchImpl });
+    assert.deepEqual([refused.outcome, refused.status, refused.registrationOutcome, claims, contexts.length], ["refused", 200, "PAYMENT_REQUIRED", 1, 1], "one claim, signed in the directory's context");
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+// A virtual clock: `sleep` advances it, so a wait of minutes runs at once.
+function virtualClock() {
+  let t = 1_000_000;
+  const sleeps = [];
+  return { now: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; }, sleeps };
+}
+
+test("waitForAttestation follows a queued claim: 10 s backing off to 60 s, a Retry-After honored, the chain's pace once it leaves", async () => {
+  const clock = virtualClock();
+  const answers = [
+    () => new Response(JSON.stringify({ queuePosition: 5, group: 1, estimatedIterationsRemaining: 4 }), { status: 200 }),
+    () => new Response(JSON.stringify({ queuePosition: 2, group: 1, estimatedIterationsRemaining: 1 }), { status: 200 }),
+    () => new Response(JSON.stringify({ error: "Rate limit exceeded." }), { status: 429, headers: { "retry-after": "90" } }),
+    () => new Response(JSON.stringify({ queuePosition: 1, group: 1, estimatedIterationsRemaining: 0 }), { status: 200 }),
+    () => { onChain = true; return new Response(JSON.stringify({ error: "No queue entry found" }), { status: 404 }); },
+  ];
+  let onChain = false;
+  let chainReads = 0;
+  const directory = { identifierKeyFor: async () => { chainReads += 1; return onChain ? `0x${DEV_IDENTIFIER_KEY}` : null; } };
+  const requests = [];
+  const fetchImpl = async (url, options) => { requests.push([String(url), new Headers(options.headers).get("authorization")]); return answers.shift()(); };
+  const standings = [];
+  const attested = await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, {
+    timeoutMs: 600_000, pollMs: 5_000, now: clock.now, sleep: clock.sleep,
+    queue: { backendUrl: "https://identity.example.test", identityToken: "claim.bearer", fetchImpl },
+    onQueue: (standing) => standings.push(standing.queued ? standing.position : "left"),
+  });
+  assert.equal(attested, true);
+  assert.deepEqual(clock.sleeps, [10_000, 20_000, 90_000, 60_000, 5_000]);
+  assert.deepEqual(standings, [5, 2, 1, "left"], "a refused read reports nothing");
+  assert.equal(chainReads, 6);
+  assert.deepEqual(requests[0], ["https://identity.example.test/api/v1/registration/queue", "Bearer claim.bearer"]);
+});
+
+test("waitForAttestation stops at its deadline while queued, and stops reading the queue once the bearer is refused", async () => {
+  const clock = virtualClock();
+  const standing = async () => new Response(JSON.stringify({ queuePosition: 9, group: 1, estimatedIterationsRemaining: 7 }), { status: 200 });
+  const directory = { identifierKeyFor: async () => null };
+  let last = null;
+  const attested = await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 45_000, now: clock.now, sleep: clock.sleep, queue: { backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: standing }, onQueue: (s) => { last = s; } });
+  assert.equal(attested, false);
+  assert.deepEqual(clock.sleeps, [10_000, 20_000, 15_000], "the last wait ends at the deadline");
+  assert.deepEqual(last, { queued: true, position: 9, group: 1, estimatedIterationsRemaining: 7 });
+
+  const expired = virtualClock();
+  let queueReads = 0;
+  const unauthorized = async () => { queueReads += 1; return new Response(JSON.stringify({ error: "token expired" }), { status: 401 }); };
+  await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now: expired.now, sleep: expired.sleep, queue: { backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: unauthorized } });
+  assert.equal(queueReads, 1);
+  assert.deepEqual(expired.sleeps, [5_000, 5_000, 5_000, 5_000], "the chain's pace after the refusal");
+
+  await assert.rejects(registrationQueueStanding({ backendUrl: "https://identity.example.test", identityToken: "t", fetchImpl: async () => new Response("{}", { status: 200 }) }), /returned no position/);
+});
+
 // A proof helper that answers like the wasm one, so the claim can be built
 // without the ring-VRF crypto.
 function fakeProofHelper(dir) {
@@ -349,12 +529,12 @@ test("reregisterIdentity: on-chain, claimed with the old digits, renamed by the 
 
     // The chain forgot it; the backend accepts the same number again.
     const same = await reregisterIdentity({ mnemonic, username: "macbot.78", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.78" }), { status: 202 })) });
-    assert.deepEqual(same, { outcome: "claimed", account, username: "macbot.78", renamed: false, refusedDigits: null });
+    assert.deepEqual(same, { outcome: "claimed", account, username: "macbot.78", renamed: false, refusedDigits: null, registration: null, queue: null });
     assert.deepEqual([claims[0].username, claims[0].preferredDigits], ["macbot", "78"], "the old digits are asked for");
 
     // The backend will not reuse the number and assigns another.
     const renamed = await reregisterIdentity({ mnemonic, username: "macbot.78", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.91" }), { status: 202 })) });
-    assert.deepEqual(renamed, { outcome: "claimed", account, username: "macbot.91", renamed: true, refusedDigits: null });
+    assert.deepEqual(renamed, { outcome: "claimed", account, username: "macbot.91", renamed: true, refusedDigits: null, registration: null, queue: null });
     // A number chosen by the operator overrides the old one.
     await reregisterIdentity({ mnemonic, username: "macbot.78", digits: "12", backendUrl, directory: directoryHolding(null), bandersnatchBin: helper, fetchImpl: backend(() => new Response(JSON.stringify({ username: "macbot.12" }), { status: 202 })) });
     assert.equal(claims.at(-1).preferredDigits, "12");
@@ -475,4 +655,51 @@ test("searchUsernames answers a 402 with a solved single-use puzzle and a 429 wi
   const capped = [];
   await assert.rejects(searchUsernames({ backendUrl: "https://identity.example.test", prefix: "x", fetchImpl: always, sleep: async (ms) => capped.push(ms) }), /rate limited: Rate limit exceeded/);
   assert.deepEqual(capped, [30_000], "a long Retry-After is capped, and a second 429 is the caller's to handle");
+});
+
+// On a network with DotNS, attested is not enough: the app looks peers up in
+// DotNS alone, so a bot without a DotNS name cannot be found or messaged.
+test("waitForAttestation waits for DotNS to list the bot where the directory reads DotNS", async () => {
+  let t = 0;
+  const now = () => t;
+  const sleep = async (ms) => { t += ms; };
+  let listedAt = 15_000;
+  const directory = {
+    identifierKeyFor: async () => `0x00${"44".repeat(32)}${"00".repeat(32)}`,
+    dotnsName: async () => (t >= listedAt ? { label: "mybot.70", chatKey: "0x00" } : null),
+  };
+  assert.equal(await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 60_000, pollMs: 5_000, now, sleep }), true);
+  assert.ok(t >= 15_000, "returned only once DotNS listed it");
+  t = 0; listedAt = Infinity;
+  assert.equal(await waitForAttestation(directory, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now, sleep }), false, "never listed: not confirmed");
+  t = 0;
+  const noDotns = { identifierKeyFor: directory.identifierKeyFor };
+  assert.equal(await waitForAttestation(noDotns, `0x${DEV_ACCOUNT}`, { timeoutMs: 20_000, pollMs: 5_000, now, sleep }), true, "no DotNS reader: attested is enough");
+});
+
+test("reregisterIdentity claims again, with the same number, a bot that is attested but not in DotNS", async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "pca-reregister-dotns-"));
+  const helper = fakeProofHelper(temp);
+  const mnemonic = generateMnemonic(128);
+  const { account } = deriveIdentityKeys(mnemonic);
+  const claims = [];
+  const fetchImpl = async (url, options) => {
+    if (String(url).endsWith("/attester")) return new Response(JSON.stringify({ attester: `0x${"33".repeat(32)}` }), { status: 200 });
+    claims.push(JSON.parse(options.body));
+    return new Response(JSON.stringify({ username: "oldbot.42" }), { status: 202 });
+  };
+  const context = new Uint8Array(32).fill(7);
+  const attested = { identifierKeyFor: async () => `0x00${"44".repeat(32)}${"00".repeat(32)}`, signingContext: async () => context };
+  try {
+    const listed = await reregisterIdentity({ mnemonic, username: "oldbot.42", backendUrl: "https://identity.example.test", directory: { ...attested, dotnsName: async () => ({ label: "oldbot.42", chatKey: "0x00" }) }, bandersnatchBin: helper, fetchImpl });
+    assert.equal(listed.outcome, "on-chain");
+    assert.equal(claims.length, 0);
+    const hidden = await reregisterIdentity({ mnemonic, username: "oldbot.42", newNumber: true, backendUrl: "https://identity.example.test", directory: { ...attested, dotnsName: async () => null }, bandersnatchBin: helper, fetchImpl });
+    assert.equal(hidden.outcome, "claimed");
+    assert.equal(hidden.missingDotns, true);
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].preferredDigits, "42", "keeps its number even with --new-number: the name is already on People");
+    assert.ok(claims[0].dotns?.signature, "the claim carries the dotNS reservation");
+    assert.equal(account.length, 66);
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 });

@@ -698,7 +698,6 @@ test("Devnet is the default network while Paseo remains a complete named profile
     const paseoBot = readBot(botsDir, "paseobot");
     assert.equal(paseoBot.networkProfile, "paseo");
     assert.equal(paseoBot.endpoint, "wss://paseo-people-next-system-rpc.polkadot.io");
-    assert.equal(paseoBot.backendUrl, "https://identity-backend-next.parity-testnet.parity.io");
     assert.deepEqual(paseoBot.fileDelivery, { profile: "paseo-next-v2" });
     assert.match(result.stdout, /Bulletin Paseo Next v2/);
 
@@ -1007,15 +1006,17 @@ test("create --digits asks the identity backend's search whether the number is t
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const backend = `http://127.0.0.1:${server.address().port}`;
+  // A claim reads the chain's signing context first: keep that read off the live chain.
+  const env = { PCA_PEOPLE_DIRECTORY_URL: backend, PCA_NO_UPDATE_CHECK: "1" };
   try {
-    let result = await runCliAsync(botsDir, ["create", "takenbot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "07"]);
+    let result = await runCliAsync(botsDir, ["create", "takenbot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "07"], env);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /sandboxbot\.07 is already taken/);
     assert.deepEqual(searches, ["?prefix=sandboxbot&limit=100"], "the stem is searched, the match is exact");
     assert.equal(fs.existsSync(path.join(botsDir, "takenbot")), false, "nothing was created");
 
     // A free number passes the check; the failure that follows is the attester's, after the check.
-    result = await runCliAsync(botsDir, ["create", "freebot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "08"]);
+    result = await runCliAsync(botsDir, ["create", "freebot", "--brain", "echo", "--network", "paseo", "--backend", backend, "--username", "sandboxbot", "--digits", "08"], env);
     assert.doesNotMatch(result.stderr, /already taken/);
     assert.match(result.stdout, /Registering your bot on the network/);
     assert.match(result.stdout, /Registration didn't complete: 500/);
@@ -1246,6 +1247,127 @@ test("info, status and register --again read the chain on a devnet bot the netwo
     result = await runCliAsync(botsDir, ["info", "devbot"], { ...env, PCA_PEOPLE_DIRECTORY_URL: "http://127.0.0.1:9" });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /can't reach the network right now/);
+  } finally {
+    server.close();
+    fs.rmSync(botsDir, { recursive: true, force: true });
+  }
+});
+
+// The first claim is queued (the backend's registration queue): the CLI
+// follows it through GET /api/v1/registration/queue with the claim's bearer
+// until it leaves (404), then the chain confirms. A PAYMENT_REQUIRED answer
+// is final and said to be.
+test("Paseo create and re-registration authenticate without an operator token", async () => {
+  const botsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pca-cli-"));
+  const consumers = new Map();
+  const claims = [];
+  const queueReads = [];
+  let queued = null; // [account, consumer] waiting in the backend's queue
+  let holdInQueue = false;
+  let decline = false;
+  const server = http.createServer((req, res) => {
+    const reply = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+    const consumer = /^\/api\/consumers\/(0x[0-9a-f]{64})$/.exec(req.url);
+    if (req.method === "GET" && consumer) return consumers.has(consumer[1]) ? reply(200, consumers.get(consumer[1])) : reply(404, { error: "no consumer" });
+    if (req.url === "/api/v1/auth/challenges") return reply(201, { challenge: Buffer.alloc(48, 5).toString("base64") });
+    if (req.url === "/api/v1/auth/token") return reply(200, { token: "paseo.access.token", refreshToken: "paseo.refresh.token" });
+    if (req.url === "/api/v1/attester") return reply(200, { attester: `0x${"33".repeat(32)}` });
+    if (req.method === "GET" && req.url === "/api/v1/registration/queue") {
+      queueReads.push(req.headers.authorization ?? null);
+      if (holdInQueue) return reply(200, { queuePosition: 2, group: 1, estimatedIterationsRemaining: 1 });
+      // The claim leaves the queue and the attester puts it on the chain.
+      if (queued) { consumers.set(...queued); queued = null; }
+      return reply(404, { error: "No queue entry found" });
+    }
+    if (req.method === "POST" && req.url === "/api/v1/usernames") {
+      if (req.headers.authorization !== "Bearer paseo.access.token") return reply(401, { error: "Missing bearer token" });
+      if (decline) return reply(200, { registrationOutcome: "PAYMENT_REQUIRED" });
+      let raw = "";
+      req.on("data", (d) => { raw += d; });
+      req.on("end", () => {
+        const body = JSON.parse(raw);
+        const account = `0x${Buffer.from(ss58Decode(body.candidateAccountId)[0]).toString("hex")}`;
+        const username = `${body.username}.${body.preferredDigits ?? "07"}`;
+        claims.push(body);
+        const entry = [account, { username, identifierKey: body.identifierKey, credibility: "Lite" }];
+        if (claims.length === 1 || holdInQueue) {
+          queued = entry;
+          return reply(202, { base_username: body.username, digits: "07", username, registrationOutcome: "QUEUED", queue: { queuePosition: 3, group: 1, estimatedIterationsRemaining: 2 } });
+        }
+        consumers.set(...entry);
+        reply(202, { username });
+      });
+      return;
+    }
+    reply(404, { error: "unexpected route" });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const local = `http://127.0.0.1:${server.address().port}`;
+  // Redirect only the supported Paseo backend; never contact a real service.
+  // Keeping the configured URL intact exercises the CLI's profile/auth gate.
+  const preload = path.join(botsDir, "fetch.mjs");
+  fs.writeFileSync(preload, `
+    const original = globalThis.fetch;
+    globalThis.fetch = (input, options) => {
+      const url = new URL(String(input));
+      if (url.origin === "https://identity.parity-prod.parity.io") {
+        return original(${JSON.stringify(local)} + url.pathname + url.search, options);
+      }
+      if (url.origin === ${JSON.stringify(local)}) return original(input, options);
+      throw new Error("Unexpected network request: " + url.origin);
+    };
+  `);
+  const env = {
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    PCA_PEOPLE_DIRECTORY_URL: local,
+    PCA_NO_UPDATE_CHECK: "1",
+    PCA_IDENTITY_TOKEN: "",
+    PCA_IDENTITY_VOUCHER: "",
+    PCA_BANDERSNATCH_CLI: "",
+  };
+  try {
+    let result = await runCliAsync(botsDir, ["create", "paseobot", "--network", "paseo", "--brain", "echo", "--public", "--wait", "1"], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const bot = readBot(botsDir, "paseobot");
+    assert.equal(bot.registered, true, result.stdout + result.stderr);
+    assert.equal(bot.username, "paseobot.07");
+    assert.match(result.stdout, /put this registration in a queue \(position 3\)/);
+    assert.match(result.stdout, /Out of the registration queue/);
+    assert.match(result.stdout, /Confirmed — your bot is live/);
+    assert.deepEqual(queueReads, ["Bearer paseo.access.token"], "the queue is read with the claim's bearer until the claim leaves it");
+    // The test directory has no signing context: plain signatures, no dotNS reservation.
+    assert.equal("dotns" in claims[0], false);
+
+    consumers.clear();
+    result = await runCliAsync(botsDir, ["register", "paseobot", "--again", "--wait", "1"], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.equal(consumers.get(bot.account)?.username, "paseobot.07");
+    assert.equal(claims.length, 2);
+    assert.equal(claims[1].candidateAccountId, claims[0].candidateAccountId, "re-registration preserves the identity");
+    assert.equal(claims[1].identifierKey, claims[0].identifierKey);
+    const secret = JSON.parse(fs.readFileSync(path.join(botsDir, "paseobot", "secret.json"), "utf8"));
+    assert.equal(secret.identityRegistrationSession, undefined, "successful claims discard temporary credentials");
+    assert.ok(!`${result.stdout}${result.stderr}`.includes("paseo.access.token"));
+    assert.deepEqual(queueReads.length, 1, "a claim that was not queued is not followed through the queue");
+
+    // Still queued when the wait ends: pending, with where it stood.
+    holdInQueue = true;
+    result = await runCliAsync(botsDir, ["create", "queuedbot", "--network", "paseo", "--brain", "echo", "--public", "--wait", "1"], env);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Registration queue position: 2/);
+    assert.match(result.stdout, /Not confirmed yet: the registration was in the queue at position 2 when pca last checked/);
+    assert.match(result.stdout, /pca register queuedbot/);
+    assert.deepEqual([readBot(botsDir, "queuedbot").username, readBot(botsDir, "queuedbot").registered], ["queuedbot.07", false]);
+    holdInQueue = false;
+
+    // The backend declines: nothing was claimed, and retrying won't help.
+    decline = true;
+    result = await runCliAsync(botsDir, ["create", "declinedbot", "--network", "paseo", "--brain", "echo", "--public", "--wait", "1"], env);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /declined this registration \(PAYMENT_REQUIRED\)/);
+    assert.match(result.stdout, /Retrying won't change this answer/);
+    assert.doesNotMatch(result.stdout, /Retry when ready|Finish registration/);
+    assert.deepEqual([readBot(botsDir, "declinedbot").username, readBot(botsDir, "declinedbot").registered], [null, false]);
   } finally {
     server.close();
     fs.rmSync(botsDir, { recursive: true, force: true });

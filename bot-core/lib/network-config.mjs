@@ -33,8 +33,17 @@ export const PASEO = Object.freeze({
   peopleEndpoints: Object.freeze([
     "wss://paseo-people-next-system-rpc.polkadot.io",
   ]),
-  identityBackendUrl: "https://identity-backend-next.parity-testnet.parity.io",
-  identityRegistrationAuth: "none",
+  // The identity service the Polkadot app (Trinity) uses on Paseo Next.
+  // identity.dotspark.app reports the same attester account (0xb6b08cb3…5403)
+  // but is a retired test deployment: its claims never reach the chain.
+  identityBackendUrl: "https://identity.parity-prod.parity.io",
+  identityRegistrationAuth: "client-proof",
+  // Asset Hub, where DotnsGateway.AccountNames lives: the only place the
+  // Polkadot app looks a peer up (name + chat key). A bot the chain attested
+  // but DotNS does not list cannot be found, scanned or accepted.
+  assetHubEndpoints: Object.freeze([
+    "wss://paseo-asset-hub-next-rpc.polkadot.io",
+  ]),
   bulletin: Object.freeze({
     name: "Bulletin Paseo Next v2",
     rpcEndpoint: "wss://paseo-bulletin-next-rpc.polkadot.io",

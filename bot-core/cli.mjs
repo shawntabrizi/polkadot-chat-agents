@@ -33,7 +33,7 @@ import {
   peopleEndpointsFor,
 } from "./lib/network-config.mjs";
 import { awaitRuntime, createChainClient } from "./lib/chain-client.mjs";
-import { createChainDirectory, createSandboxDirectory, registrationOnChain } from "./lib/people-directory.mjs";
+import { createChainDirectory, createDotnsNameReader, createSandboxDirectory, registrationOnChain } from "./lib/people-directory.mjs";
 import { deriveSr25519PairFromSeed } from "./vendor/lib/wallet-keys.mjs";
 import {
   deriveX25519PrivateKey,
@@ -53,7 +53,6 @@ import {
   toolPolicySummary,
 } from "./lib/tool-policy.mjs";
 import {
-  DEFAULT_BACKENDS,
   acquireIdentitySession,
   searchUsernames,
   registerIdentity,
@@ -121,10 +120,25 @@ async function withDirectory(config, fn) {
   // once per runtime upgrade — cached after that).
   const client = createChainClient(endpoints, { onMetadataMiss: () => note("Downloading the network's metadata (one time after a network update, up to a minute)…") });
   const descriptor = config.networkProfile === PASEO.id ? paseoPeopleNext : productsDevnetPeople;
+  // DotNS lives on Asset Hub: its client opens on the first name lookup only.
+  const assetHubEndpoints = configuredNetworkProfile(config.networkProfile)?.assetHubEndpoints ?? [];
+  let assetHub = null;
+  let readName = null;
   try {
     await awaitRuntime(client);
-    return await fn(createChainDirectory(client.getTypedApi(descriptor)));
-  } finally { client.destroy(); }
+    const directory = createChainDirectory(client.getTypedApi(descriptor));
+    if (assetHubEndpoints.length) {
+      directory.dotnsName = async (accountHex) => {
+        if (!readName) {
+          assetHub = createChainClient(assetHubEndpoints, { onMetadataMiss: () => note("Downloading Asset Hub's metadata (one time after a network update, up to a minute)…") });
+          await awaitRuntime(assetHub);
+          readName = createDotnsNameReader(assetHub.getUnsafeApi());
+        }
+        return readName(accountHex);
+      };
+    }
+    return await fn(directory);
+  } finally { client.destroy(); assetHub?.destroy(); }
 }
 
 // Bots live in a stable per-user location so `pca list` finds them regardless of
@@ -1022,7 +1036,7 @@ async function cmdCreate(name, flags) {
   const fileDeliveryProfile = FILE_DELIVERY_PROFILES[networkProfile] ?? null;
   const backendUrl = flags.backend
     ? String(flags.backend)
-    : sandboxUrl ?? profile?.identityBackendUrl ?? DEFAULT_BACKENDS.paseo;
+    : sandboxUrl ?? profile?.identityBackendUrl ?? PASEO.identityBackendUrl;
   const allowInputs = [
     ...String(flags.allow ?? "").split(",").map((s) => s.trim()).filter(Boolean),
     ...(flags.owner ? [String(flags.owner)] : []),
@@ -1146,10 +1160,10 @@ async function cmdCreate(name, flags) {
   // A hard registration failure means nobody can message the bot yet — don't
   // print the success epilogue (deeplink + "Start it"), and exit non-zero so a
   // scripted `pca create … && pca deploy …` stops instead of deploying it.
-  if (reg === "failed") {
+  if (reg === "failed" || reg === "declined") {
     console.log();
     warn(`"${name}" was created but isn't registered, so people can't message it yet.`);
-    note(`Finish registration:  pca register ${name}`);
+    if (reg === "failed") note(`Finish registration:  pca register ${name}`);
     process.exitCode = 1;
     return;
   }
@@ -1190,8 +1204,11 @@ async function cmdCreate(name, flags) {
 // claimed name risks a conflict), then waits for attestation. Never throws —
 // on failure it explains how to retry, so a bot dir is never a dead end.
 // Returns "registered" | "pending" (claim ok, confirmation outstanding) |
-// "failed" (no claim happened) so callers can set an honest exit code.
+// "failed" (no claim happened; a retry may succeed) | "declined" (the
+// backend refused the account for good) so callers can set an honest exit
+// code and say whether a retry helps.
 async function runRegistration(name, config, { secret, wantUsername, digits, wait }) {
+  let queue = null;
   if (BANDERSNATCH_BIN && !fs.existsSync(BANDERSNATCH_BIN)) {
     fail(`PCA_BANDERSNATCH_CLI points at ${BANDERSNATCH_BIN}, which doesn't exist.`);
   }
@@ -1214,20 +1231,23 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
     if (!secret?.mnemonic) { warn(`No mnemonic stored for "${name}" (imported bot?), so it can't be registered here.`); return "failed"; }
     step("Registering your bot on the network…");
     let result;
+    let identitySession;
     try {
-      const identitySession = await identitySessionFor(name, config, secret);
+      // The claim is signed the way the network's People chain checks
+      // signatures, so that is read from the chain first.
+      const signingContext = await withDirectory(config, (directory) => directory.signingContext());
+      identitySession = await identitySessionFor(name, config, secret);
       result = await registerIdentity({
         mnemonic: secret.mnemonic,
         username: wantUsername,
         digits: digits ?? null,
         backendUrl: config.backendUrl,
+        signingContext,
         bandersnatchBin: BANDERSNATCH_BIN,
         identityToken: identitySession?.token,
       });
     } catch (e) {
-      warn(`Registration didn't complete: ${e instanceof Error ? e.message : String(e)}`);
-      note(`Retry when ready:  pca register ${name}`);
-      return "failed";
+      return registrationFailed(e, `pca register ${name}`);
     }
     config.username = result.username;
     save();
@@ -1236,6 +1256,7 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
       saveSecret(name, secret);
     }
     ok(`Registered as ${result.username}`);
+    queue = registrationQueueFor(config, result.outcome, result.queue, identitySession?.token);
   } else if (config.registered) {
     ok(`Already registered as ${config.username}.`); return "registered";
   } else {
@@ -1245,11 +1266,31 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
     }
     step(`Username ${config.username} already claimed; waiting for the network to confirm…`);
   }
-  return waitForConfirmation(name, config, wait);
+  return waitForConfirmation(name, config, wait, { queue });
+}
+
+// A claim the backend could not take. PAYMENT_REQUIRED is final: the
+// backend stored nothing and answers a retry the same way.
+function registrationFailed(e, retry) {
+  warn(`Registration didn't complete: ${e instanceof Error ? e.message : String(e)}`);
+  if (e?.registrationOutcome === "PAYMENT_REQUIRED") {
+    note("Retrying won't change this answer. The network's identity service decides which accounts get a free username.");
+    return "declined";
+  }
+  note(`Retry when ready:  ${retry}`);
+  return "failed";
+}
+
+// What waitForConfirmation needs to follow a claim the backend queued: its
+// standing at claim time, and the claim's bearer to read the queue with.
+function registrationQueueFor(config, outcome, standing, identityToken) {
+  if (outcome !== "QUEUED") return null;
+  note(`The network's identity service put this registration in a queue${standing ? ` (position ${standing.position})` : ""}. It takes effect when it reaches the front.`);
+  return { backendUrl: config.backendUrl, identityToken: identityToken ?? null, standing };
 }
 
 // The bearer a username claim carries: on a client-proof profile (Products
-// Devnet) a session minted with the bot's own wallet key — or the issued
+// Devnet or Paseo) a session minted with the bot's own wallet key — or the issued
 // PCA_IDENTITY_TOKEN, or the saved session, or the PCA_IDENTITY_VOUCHER
 // after a refusal (lib/register.mjs) — persisted in secret.json until the
 // claim is in; elsewhere only an issued token, when given.
@@ -1275,16 +1316,36 @@ async function identitySessionFor(name, config, secret) {
 
 // The tail of every registration: poll the directory until the identifier
 // key is on the chain (or in the sandbox), then mark the bot registered.
-async function waitForConfirmation(name, config, wait) {
+// A claim the backend queued (`queue`, from registrationQueueFor) is
+// followed through the queue as well, within the same deadline.
+async function waitForConfirmation(name, config, wait, { queue = null } = {}) {
   const waitMs = Number(wait ?? 180) * 1000;
   step(`Waiting for the network to confirm (up to ${Math.round(waitMs / 1000)}s)…`);
   let attested = false;
+  let standing = queue?.standing ? { queued: true, ...queue.standing } : queue ? { queued: true, position: null } : null;
+  // Dots mark each check; a move in the queue gets its own line.
+  let midLine = false;
+  const endLine = () => { if (midLine) process.stdout.write("\n"); midLine = false; };
+  const onQueue = (next) => {
+    if (next.queued && next.position !== standing?.position) { endLine(); note(`Registration queue position: ${next.position}`); }
+    if (!next.queued && standing?.queued) { endLine(); note("Out of the registration queue; waiting for the network to confirm…"); }
+    standing = next;
+  };
   try {
-    attested = await withDirectory(config, (directory) =>
-      waitForAttestation(directory, config.account, { timeoutMs: waitMs, onTick: () => process.stdout.write(".") }));
-    process.stdout.write("\n");
-  } catch (e) { process.stdout.write("\n"); warn(`Couldn't reach the network: ${e instanceof Error ? e.message : String(e)}`); }
+    attested = await withDirectory(config, (directory) => waitForAttestation(directory, config.account, {
+      timeoutMs: waitMs,
+      onTick: () => { process.stdout.write("."); midLine = true; },
+      queue: queue?.identityToken ? { backendUrl: queue.backendUrl, identityToken: queue.identityToken } : null,
+      onQueue,
+    }));
+    endLine();
+  } catch (e) { endLine(); warn(`Couldn't reach the network: ${e instanceof Error ? e.message : String(e)}`); }
   if (attested) { config.registered = true; saveConfig(name, config); ok("Confirmed — your bot is live and people can message it!"); return "registered"; }
+  if (standing?.queued) {
+    warn(`Not confirmed yet: the registration was in the queue${standing.position != null ? ` at position ${standing.position}` : ""} when pca last checked. The queue keeps moving while pca isn't running.`);
+    note(`Check on it later:  pca register ${name}`);
+    return "pending";
+  }
   warn(`Not confirmed yet — this can take a few minutes. Check or retry:  pca register ${name}`);
   return "pending";
 }
@@ -1320,8 +1381,9 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
   if (!secret?.mnemonic) { warn(`No mnemonic stored for "${name}" (imported bot?), so it can't be registered here.`); return "failed"; }
   step(`Checking the chain for ${config.username}…`);
   let result;
+  let identitySession;
   try {
-    const identitySession = await identitySessionFor(name, config, secret);
+    identitySession = await identitySessionFor(name, config, secret);
     result = await withDirectory(config, (directory) => reregisterIdentity({
       mnemonic: secret.mnemonic,
       username: config.username,
@@ -1345,8 +1407,11 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
   }
   if (result.outcome === "refused") {
     warn(`The identity backend refused to register ${config.username} again: ${result.detail}`);
-    note("The chain has no record of this bot, and the backend did not take a new claim for it.");
-    note(`Retry later, or pick a number:  pca register ${name} --again --digits <NN>`);
+    note(result.missingDotns
+      ? "The chain has this bot, but DotNS does not list it, and the backend did not take a claim to reserve its name."
+      : "The chain has no record of this bot, and the backend did not take a new claim for it.");
+    if (result.registrationOutcome === "PAYMENT_REQUIRED") note("Retrying won't change this answer. The network's identity service decides which accounts get a free username.");
+    else note(`Retry later, or pick a number:  pca register ${name} --again --digits <NN>`);
     return "failed";
   }
   const previous = config.username;
@@ -1357,10 +1422,12 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
     delete secret.identityRegistrationSession;
     saveSecret(name, secret);
   }
+  if (result.missingDotns) note("The chain had this bot, but DotNS did not list it, so the Polkadot app could not find it. The new claim asks the backend to reserve its name on DotNS.");
   if (result.refusedDigits) note(`The backend refused the old number (${result.refusedDigits}) and assigned a new one.`);
   if (result.renamed) warn(`The backend assigned ${result.username}; ${previous} is no longer this bot's name. Tell its contacts.`);
   else ok(`Claimed ${result.username} again.`);
-  return waitForConfirmation(name, config, wait);
+  const queue = registrationQueueFor(config, result.registration, result.queue, identitySession?.token);
+  return waitForConfirmation(name, config, wait, { queue });
 }
 
 async function cmdRegister(name, flags) {
@@ -1385,7 +1452,7 @@ async function cmdRegister(name, flags) {
   const wantUsername = String(flags.username ?? cfg.username ?? name);
   const wantDigits = flags.digits ? String(flags.digits) : (/\.(\d{2})$/.exec(wantUsername)?.[1] ?? null);
   const reg = await runRegistration(name, cfg, { secret, wantUsername, digits: wantDigits, wait: flags.wait });
-  if (reg === "failed") process.exitCode = 1;
+  if (reg === "failed" || reg === "declined") process.exitCode = 1;
   else await provisionTestnetFileAllowance(name, cfg);
 }
 
@@ -1574,6 +1641,7 @@ async function chainRegistration(name, cfg) {
     found = await withDirectory(cfg, (directory) => registrationOnChain(directory, { account: cfg.account, username: cfg.username }));
   } catch { return { state: "unreachable", username: cfg.username }; }
   if (!found.onChain) return { state: cfg.registered ? "gone" : "pending", username: cfg.username };
+  if (found.findable === false) return { state: "hidden", username: cfg.username };
   if (!cfg.registered) { cfg.registered = true; saveConfig(name, cfg); }
   return { state: "live", username: found.username ?? cfg.username, renamed: found.renamed };
 }
@@ -1581,6 +1649,7 @@ async function chainRegistration(name, cfg) {
 const chainStatusLine = (name, chain) => (
   chain.state === "live" ? c("live — people can message it", "32")
   : chain.state === "gone" ? c(`gone from the chain — the network forgot this registration (a migration or reset). Re-register:  pca register ${name} --again`, "31")
+  : chain.state === "hidden" ? c(`on the People chain, but the Polkadot app can't find it: DotNS has no name for it. Fix:  pca register ${name} --again`, "31")
   : chain.state === "unreachable" ? c("can't reach the network right now (try again)", "31")
   : chain.state === "unregistered" ? c(`not registered — run: pca register ${name}`, "33")
   : c(`username claimed, confirmation pending — check again or run: pca register ${name}`, "33"));

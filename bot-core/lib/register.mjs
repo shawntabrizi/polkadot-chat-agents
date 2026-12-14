@@ -25,12 +25,8 @@ import { withTimeout } from "../vendor/lib/async-utils.mjs";
 export { withTimeout };
 
 const MSG_PREFIX = "pop:people-lite:register using";
-
-export const DEFAULT_BACKENDS = {
-  devnet: "https://polkadot-app.api.polkadotcommunity.foundation",
-  paseo: "https://identity-backend-next.parity-testnet.parity.io",
-  summit: "https://polkadot-app.api.polkadotcommunity.foundation",
-};
+// The dotNS gateway pallet's `RESERVE_MSG_PREFIX` (Asset Hub).
+const DOTNS_RESERVE_PREFIX = "pop:dotns-gateway:reserve";
 
 const enc = new TextEncoder();
 const hexToBytes = (hex) => {
@@ -50,7 +46,9 @@ const compactLen = (n) => {
   if (n < 1 << 14) { const v = (n << 2) | 1; return Uint8Array.of(v & 0xff, (v >> 8) & 0xff); }
   throw new Error("compact length too large");
 };
-const scaleString = (s) => { const e = enc.encode(s); return concatBytes(compactLen(e.length), e); };
+const scaleBytes = (b) => concatBytes(compactLen(b.length), b);
+const scaleString = (s) => scaleBytes(enc.encode(s));
+const u64le = (value) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, BigInt(value), true); return b; };
 
 // The lite-person proof needs bandersnatch ring-VRF crypto that only exists in
 // Rust. We ship it as a WASI build of tools/bandersnatch-cli (vendored .wasm, no
@@ -191,9 +189,9 @@ async function issueIdentitySession({
   return tokenPair(data, normalizedVoucher ? "voucher enrollment" : "client-proof enrollment");
 }
 
-// Products Devnet currently runs its attestation layer in soft mode. A bot can
-// therefore mint the bearer required for username writes by proving possession
-// of its own //wallet SR25519 key, without a phone or operator secret.
+// The named testnet backends currently run their attestation layers in soft
+// mode. A bot can mint the bearer required for username writes by proving
+// possession of its own //wallet SR25519 key, without a phone or operator secret.
 export async function obtainIdentitySession({ backendUrl, mnemonic, fetchImpl = fetch }) {
   if (typeof mnemonic !== "string" || !mnemonic.trim()) {
     throw new Error("automatic identity enrollment requires the bot mnemonic");
@@ -454,44 +452,129 @@ export function deriveIdentityKeys(mnemonic) {
   };
 }
 
+// ── What a claim signs ────────────────────────────────────────────────────
+//
+// A claim carries two signatures by the bot's //wallet account, which the
+// People runtime checks again when the attester submits `PeopleLite.attest`
+// (pallets/people-lite in paritytech/individuality-community). Since the
+// Paseo Next 3006000 runtime it checks them over `SigningContext ++ message`,
+// where `SigningContext` is the `PeopleLite.SigningContext` constant; a
+// runtime without the constant (Products Devnet today) checks the plain
+// message. A signature made the other way fails `PeopleLite.attest` with
+// InvalidAttestationSignature, so the bot never becomes messageable; a
+// backend that does not check this at intake accepts the claim anyway. So
+// the context is read from the chain (people-directory `signingContext()`),
+// never assumed from a network name. The bandersnatch proof of ownership is
+// not an account signature; it covers the plain candidate message on every
+// runtime.
+
+/** `"pop:people-lite:register using" ++ account ++ ringVrfKey`: what the candidate signature and the proof of ownership cover. */
+export function candidateMessage(accountId, ringVrfKey) {
+  return concatBytes(enc.encode(MSG_PREFIX), accountId, ringVrfKey);
+}
+
+/**
+ * The consumer registration `PeopleLite.attest` checks (payload version 1):
+ * SCALE `(account, attester, identifierKey [u8; 65], base username, reserved
+ * name = None)`. The base has no digits: the backend picks them later and
+ * puts `base.NN` in the extrinsic.
+ */
+export function consumerRegistrationMessage({ accountId, attester, identifierKey, base }) {
+  return concatBytes(accountId, attester, identifierKey, scaleString(base), Uint8Array.of(0));
+}
+
+/**
+ * The dotNS gateway's reservation message (device-uniqueness-backend
+ * `dotns::reservation_message`): SCALE `(prefix, candidate, attester,
+ * base username, identifierKey, reserved base label = None, signedAt u64)`,
+ * accounts as raw 32 bytes, byte strings length-prefixed.
+ */
+export function dotnsReservationMessage({ accountId, attester, identifierKey, base, signedAt }) {
+  return concatBytes(scaleString(DOTNS_RESERVE_PREFIX), accountId, attester, scaleString(base), scaleBytes(identifierKey), Uint8Array.of(0), u64le(signedAt));
+}
+
+const signingContextBytes = (value) => {
+  if (value == null) return null;
+  const bytes = value instanceof Uint8Array ? value : hexToBytes(value);
+  if (bytes.length !== 32) throw new Error(`a signing context is 32 bytes (got ${bytes.length})`);
+  return bytes;
+};
+
+/** The backend's answer for a claim it will not take: no claim is stored and retrying gets the same answer. */
+const PAYMENT_REQUIRED = "PAYMENT_REQUIRED";
+
+/**
+ * Claim a username for the bot. `signingContext` is the People runtime's
+ * `PeopleLite.SigningContext` (32 bytes, or null for a runtime that checks
+ * plain messages). Resolves with the claimed username and the backend's
+ * `outcome`: "QUEUED" (the claim waits in the backend's registration queue;
+ * `queue` is its standing), "INSTANT", or null (straight to the attester).
+ * A PAYMENT_REQUIRED answer rejects with `registrationOutcome` set.
+ */
 export async function registerIdentity({
   mnemonic,
   username,
   digits = null,
   backendUrl,
+  signingContext = null,
   bandersnatchBin = null,
   ss58Prefix = 42,
   identityToken = null,
   fetchImpl = fetch,
+  now = Date.now,
 }) {
   const { base, digits: parsedDigits } = normalizeUsername(username);
   const preferredDigits = digits ?? parsedDigits;
+  const context = signingContextBytes(signingContext);
+  const inContext = (message) => (context ? concatBytes(context, message) : message);
 
   const { accountId, sign, identifierKey, liteEntropy } = deriveIdentityKeys(mnemonic);
 
   const attesterData = await jsonFetch(new URL("/api/v1/attester", backendUrl), { method: "GET" }, fetchImpl);
   const attester = attesterData?.attester;
   if (!attester) throw new Error("identity backend did not return an attester");
+  const attesterId = hexToBytes(attester);
 
   const memberOnly = await runLitePerson(bandersnatchBin, bytesToHex(liteEntropy),
-    bytesToHex(concatBytes(enc.encode(MSG_PREFIX), accountId, new Uint8Array(32))));
+    bytesToHex(candidateMessage(accountId, new Uint8Array(32))));
   const ringVrfKey = memberOnly.memberKey;
-  const liteMessage = concatBytes(enc.encode(MSG_PREFIX), accountId, hexToBytes(ringVrfKey));
+  const liteMessage = candidateMessage(accountId, hexToBytes(ringVrfKey));
   const litePerson = await runLitePerson(bandersnatchBin, bytesToHex(liteEntropy), bytesToHex(liteMessage));
 
-  const resourcesSig = concatBytes(accountId, hexToBytes(attester), identifierKey, scaleString(base), Uint8Array.of(0));
   const payload = {
     candidateAccountId: ss58Address(accountId, ss58Prefix),
     username: base,
-    candidateSignature: bytesToHex(sign(liteMessage)),
+    candidateSignature: bytesToHex(sign(inContext(liteMessage))),
     ringVrfKey,
     proofOfOwnership: litePerson.proofOfOwnership,
-    consumerRegistrationSignature: bytesToHex(sign(resourcesSig)),
+    consumerRegistrationSignature: bytesToHex(sign(inContext(consumerRegistrationMessage({ accountId, attester: attesterId, identifierKey, base })))),
     identifierKey: bytesToHex(identifierKey),
   };
   // The backend rejects a null preferredDigits; only send it when chosen,
   // otherwise let the backend auto-assign an available number.
   if (preferredDigits) payload.preferredDigits = preferredDigits;
+  // The app's username search lists a name only once it is reserved on
+  // Asset Hub's dotNS gateway, and the app hides a chat from a sender it
+  // cannot find, so the claim also asks the backend to reserve the base name
+  // there. The gateway checks the reservation over its own
+  // `DotnsGateway.SigningContext` (Asset Hub), which pca does not read: it
+  // signs with the People context, and asks for a reservation only where
+  // there is one (Paseo Next). That assumes the two constants are equal. On
+  // Paseo Next both are the personhood context derived from the network
+  // suffix ("paseo"), 0x50a0143e…, and a reservation signed this way was
+  // accepted there on 2026-12-12. The backend reads each chain's constant
+  // separately and its source allows them to differ; if they ever do, read
+  // the Asset Hub constant here. A reservation stays valid for the gateway's
+  // MaxValiditySeconds after `signedAt`: 259200 s on Paseo Next,
+  // but 3600 s on Polkadot, where a claim queued for over an hour may
+  // reach the attester with an expired reservation.
+  if (context) {
+    const signedAt = Math.floor(now() / 1000);
+    payload.dotns = {
+      signature: bytesToHex(sign(concatBytes(context, dotnsReservationMessage({ accountId, attester: attesterId, identifierKey, base, signedAt })))),
+      signedAt,
+    };
+  }
 
   const submitted = await jsonFetch(new URL("/api/v1/usernames", backendUrl), {
     method: "POST",
@@ -502,11 +585,23 @@ export async function registerIdentity({
     body: JSON.stringify(payload),
   }, fetchImpl);
 
+  // A 200 (not 202): the backend found the account ineligible for a free
+  // username. It stored nothing, and the paid lane the name refers to is
+  // retired, so there is nothing to wait for and nothing to retry.
+  if (submitted?.registrationOutcome === PAYMENT_REQUIRED) {
+    const error = new Error("the identity backend declined this registration (PAYMENT_REQUIRED): it found the account ineligible for a free username and stored no claim");
+    error.status = 200;
+    error.registrationOutcome = PAYMENT_REQUIRED;
+    throw error;
+  }
+
   return {
     account: bytesToHex(accountId),
     address: ss58Address(accountId, ss58Prefix),
     identifierKey: bytesToHex(identifierKey),
     username: submitted?.username ?? (preferredDigits ? `${base}.${preferredDigits}` : base),
+    outcome: typeof submitted?.registrationOutcome === "string" ? submitted.registrationOutcome : null,
+    queue: queueStanding(submitted?.queue),
     submitted,
   };
 }
@@ -519,31 +614,44 @@ export async function registerIdentity({
 // record says "registered". This reads the chain first, then claims again
 // and reports what the backend did instead of guessing:
 //   { outcome: "on-chain", username }          the chain holds the account: nothing to do
-//   { outcome: "claimed", username, renamed, refusedDigits }
+//   { outcome: "claimed", username, renamed, refusedDigits, registration, queue }
 //                                              the backend accepted the claim — with the old
 //                                              digits, or with new ones when it refused the old
 //                                              (`refusedDigits` carries that refusal), with
-//                                              `digits`, or with its own pick (`newNumber`)
-//   { outcome: "refused", status, detail }     the backend answered every claim with an error
+//                                              `digits`, or with its own pick (`newNumber`);
+//                                              `registration` and `queue` are registerIdentity's
+//                                              `outcome` and `queue`
+//   { outcome: "refused", status, detail, registrationOutcome }
+//                                              the backend answered every claim with an error, or
+//                                              declined it (`registrationOutcome` PAYMENT_REQUIRED)
 // A transport failure (no answer at all) throws, like registerIdentity.
 // Observed on Paseo Next (2026-09-05): the backend refuses the old digits
 // ("Preferred digits NN already taken for username …", 409) even for the
 // account that owns them, so the old number is tried once and a new one is
 // taken when it is refused — unless the operator pinned `digits`.
+// A claim is signed in the context the directory reports (registerIdentity).
+// A directory without `signingContext()` gets plain signatures, which only a
+// runtime without the constant accepts.
 export async function reregisterIdentity({ mnemonic, username, digits = null, newNumber = false, backendUrl, directory, bandersnatchBin = null, identityToken = null, fetchImpl = fetch }) {
   const { account } = deriveIdentityKeys(mnemonic);
   const onChain = await directory.identifierKeyFor(account);
-  if (onChain != null) return { outcome: "on-chain", account, username };
+  // On a network with DotNS, an attested account is done only once DotNS
+  // lists it: the app looks peers up there alone. A bot attested before
+  // claims carried a dotNS reservation is claimed again, keeping its number.
+  const hidden = onChain != null && await isHiddenFromApp(directory, account);
+  if (onChain != null && !hidden) return { outcome: "on-chain", account, username };
   const { base, digits: current } = normalizeUsername(username);
+  const signingContext = typeof directory.signingContext === "function" ? await directory.signingContext() : null;
   const claim = async (wanted) => {
     try {
-      const result = await registerIdentity({ mnemonic, username: base, digits: wanted, backendUrl, bandersnatchBin, identityToken, fetchImpl });
-      return { outcome: "claimed", account, username: result.username, renamed: result.username !== username, refusedDigits: null };
+      const result = await registerIdentity({ mnemonic, username: base, digits: wanted, backendUrl, signingContext, bandersnatchBin, identityToken, fetchImpl });
+      return { outcome: "claimed", account, username: result.username, renamed: result.username !== username, refusedDigits: null, registration: result.outcome, queue: result.queue };
     } catch (error) {
       if (error?.status == null) throw error;
-      return { outcome: "refused", account, username, status: error.status, detail: error.message };
+      return { outcome: "refused", account, username, status: error.status, detail: error.message, registrationOutcome: error.registrationOutcome ?? null };
     }
   };
+  if (hidden) return { ...(await claim(digits ?? current)), missingDotns: true };
   const first = await claim(newNumber ? null : digits ?? current);
   // The old number was refused (409) and nothing pinned it: let the backend assign one.
   if (first.outcome === "refused" && first.status === 409 && digits == null && !newNumber && current != null) {
@@ -553,16 +661,116 @@ export async function reregisterIdentity({ mnemonic, username, digits = null, ne
   return first;
 }
 
+// ── The registration queue ───────────────────────────────────────────────
+//
+// A backend with its registration queue on answers a claim with
+// `registrationOutcome: "QUEUED"`: the claim waits its turn before the
+// attester submits it, so the chain cannot hold it yet. Its standing is
+// `GET /api/v1/registration/queue` with the claim's bearer (the JWT subject
+// is the bot account). Any 404 there means "not, or no longer, queued": the
+// claim is on its way to the chain, or the deployment runs without a queue.
+
+const QUEUE_POLL_MS = 10_000;
+const QUEUE_POLL_MAX_MS = 60_000;
+const QUEUE_READ_TIMEOUT_MS = 15_000;
+
+const queueStanding = (value) => (value != null && Number.isInteger(value.queuePosition)
+  ? { position: value.queuePosition, group: value.group ?? null, estimatedIterationsRemaining: value.estimatedIterationsRemaining ?? null }
+  : null);
+
+// A Retry-After header in milliseconds (delta-seconds or an HTTP date), or null without one.
+const retryAfterHeaderMs = (res) => {
+  const raw = res.headers?.get?.("retry-after");
+  if (!raw) return null;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(ms) ? Math.max(ms, 0) : null;
+};
+
+/**
+ * One read of the claim's queue standing:
+ *   { queued: true, position, group, estimatedIterationsRemaining }
+ *   { queued: false }    a 404: left the queue (or never in one)
+ * Any other answer throws with its `status`, and `retryAfterMs` when the
+ * backend sent a Retry-After (a 429).
+ */
+export async function registrationQueueStanding({ backendUrl, identityToken, fetchImpl = fetch }) {
+  const res = await fetchImpl(new URL("/api/v1/registration/queue", backendUrl), {
+    method: "GET",
+    headers: identityToken ? { authorization: `Bearer ${identityToken}` } : {},
+  });
+  if (res.status === 404) return { queued: false };
+  if (!res.ok) {
+    const error = new Error(`registration queue read failed (${res.status}): ${await errorText(res)}`);
+    error.status = res.status;
+    error.retryAfterMs = retryAfterHeaderMs(res);
+    throw error;
+  }
+  const standing = queueStanding(await res.json().catch(() => null));
+  if (!standing) throw new Error("registration queue read returned no position");
+  return { queued: true, ...standing };
+}
+
+// True when the directory has a DotNS reader and DotNS does not list the
+// account: attested on People, yet the app cannot find it.
+async function isHiddenFromApp(directory, accountHex) {
+  if (typeof directory.dotnsName !== "function") return false;
+  return (await directory.dotnsName(accountHex)) == null;
+}
+
 // Poll the directory (lib/people-directory.mjs) until the bot's identifier key
-// is published (attested on chain, or registered in the sandbox).
-export async function waitForAttestation(directory, accountHex, { timeoutMs = 180_000, pollMs = 5_000, onTick } = {}) {
-  const deadline = Date.now() + timeoutMs;
+// is published (attested on chain, or registered in the sandbox) and, where
+// the directory reads DotNS, until DotNS lists the bot. Resolves
+// true once it is, false at the deadline.
+//
+// With `queue` ({ backendUrl, identityToken, fetchImpl }, for a claim the
+// backend answered QUEUED) the queue is read after each chain read until the
+// claim leaves it: every 10 s at first, backing off to 60 s while it waits,
+// never sooner than a Retry-After. `onQueue` sees each standing. A read the
+// backend refuses as unauthorized (the bearer expired) ends the queue reads;
+// the claim keeps moving, and the chain still answers. Once the claim is out
+// of the queue the chain is read every `pollMs`.
+export async function waitForAttestation(directory, accountHex, {
+  timeoutMs = 180_000,
+  pollMs = 5_000,
+  onTick,
+  queue = null,
+  onQueue,
+  now = Date.now,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+} = {}) {
+  const deadline = now() + timeoutMs;
+  let queued = queue != null;
+  let queueDelay = QUEUE_POLL_MS;
+  const backOff = (retryAfterMs) => {
+    const delay = Math.max(queueDelay, retryAfterMs ?? 0);
+    queueDelay = Math.min(queueDelay * 2, QUEUE_POLL_MAX_MS);
+    return delay;
+  };
   for (;;) {
     let identifierKey = null;
     try { identifierKey = await withTimeout(directory.identifierKeyFor(accountHex), pollMs, "attestation check"); } catch { /* transient or timed out */ }
-    if (identifierKey != null) return true;
-    if (Date.now() >= deadline) return false;
+    if (identifierKey != null) {
+      // Where the network has DotNS, the bot is reachable only once DotNS
+      // lists it too (the attester reserves the name in a separate call).
+      let listed = true;
+      try { listed = !(await withTimeout(isHiddenFromApp(directory, accountHex), pollMs, "DotNS check")); } catch { listed = false; }
+      if (listed) return true;
+    }
+    if (now() >= deadline) return false;
+    let delay = pollMs;
+    if (queued) {
+      try {
+        const standing = await withTimeout(registrationQueueStanding(queue), QUEUE_READ_TIMEOUT_MS, "registration queue read");
+        onQueue?.(standing);
+        if (standing.queued) delay = backOff(null);
+        else queued = false;
+      } catch (error) {
+        if (isAuthRejection(error)) queued = false;
+        else delay = backOff(error?.retryAfterMs);
+      }
+    }
     onTick?.();
-    await new Promise((r) => setTimeout(r, pollMs));
+    await sleep(Math.min(delay, Math.max(deadline - now(), 0)));
   }
 }
