@@ -739,7 +739,7 @@ The bot watches the contract at the best block
 best block, `Revive.ContractEmitted` from the contract, and the settling
 extrinsic's hash from the block body). On `Settled` it sends a
 `transactionReference` (status 1, that block, the settling extrinsic hash,
-note "Flip settled: <winner's username, or its 0x address> won 1 PAS") to
+note "Flip settled: &lt;winner's username, or its 0x address&gt; won 1 PAS") to
 both players. The players come from the `Matched(round, player1, player2)`
 event the contract emits just before `Settled`, so the bot needs no memory of
 the first stake. A round is notified once, even when a reorg delivers its
@@ -774,7 +774,7 @@ messages.
 
 The bot watches the contract at the best block. A `Voted` event of one of
 its proposals becomes one tally line, a reply to the proposal message
-("Tally #N: yes … (k votes), no …. <name> voted yes with 0.1 PAS."), in the
+("Tally #N: yes … (k votes), no …. &lt;name&gt; voted yes with 0.1 PAS."), in the
 bot's next group statement; a reorg that delivers the event again adds no
 line. Twelve seconds after the deadline the bot posts the result: "passed"
 with an "Execute" and a "Withdraw stake" `tx` button, or "rejected" with
@@ -836,11 +836,11 @@ that sent a `groupLeave`, is rejected (`BOT_GROUP_MESSAGE_REJECTED { reason:
 "non-member" }`). A second copy of one envelope id is rejected as
 `duplicate`. Per sender, `seq` orders messages; a gap is logged once
 (`BOT_GROUP_SEQ_GAP`). A text, rich text, reply, edit or buttons message
-becomes one brain turn: the brain sees `[group <name>] <sender username>:
-<text>`. A direct engine runs it under the session key `group:<groupId>`, so
+becomes one brain turn: the brain sees
+`[group <name>] <sender username>: <text>`. A direct engine runs it under the session key `group:<groupId>`, so
 the group has its own conversation history, separate from each member's 1:1
 history. Chat commands (`/help`, `/model` …) in a group apply to the group's
-session. The operator context gains one line: "You are in the group <name>
+session. The operator context gains one line: "You are in the group &lt;name&gt;
 with N people; address the sender by name. Do not send tx (transaction)
 buttons in a group." (v1 groups carry no spec 0007 intents.) A `buttonPress` runs a turn only
 for a buttons message the bot sent to that group. Reactions, deletions,
@@ -943,7 +943,7 @@ keeps the last 200 messages per group in memory (100 persist).
 
 **The bot as an admin** (when the state gives it role ≥ 1 and the flag): it
 answers a listed member's `keyRequest` with a `welcome`; it accepts a
-"Join request: <name> [grp:<inviteId>:<proof>]" chat request from a stranger
+"Join request: &lt;name&gt; [grp:&lt;inviteId&gt;:&lt;proof&gt;]" chat request from a stranger
 when the proof matches one of its groups' invites, then admits the
 `joinRequest` (policy 2: new state + `welcome`; policy 1: `joinDecision`
 pending; anything invalid: rejected); it removes a member that posted
