@@ -6,12 +6,14 @@ import path from "node:path";
 import {
   buildAgentEnvironment,
   createAgentRuntime,
+  EMPTY_OPENER_PROMPT,
   isSafePrivateStagingRoot,
   isSafePrivilegedStagingParent,
   stripToolMarkup,
   TOOL_MARKUP_NOTE,
 } from "../lib/agent-runtime.mjs";
 import { OPERATOR_CONTEXT_MARKER } from "../lib/agent-context.mjs";
+import { parseButtonsBlock } from "../lib/buttons-block.mjs";
 import { RUNNERS } from "../lib/runners.mjs";
 
 // A runtime wired to a mock "CLI": `sh -c <script>` emitting claude-shaped
@@ -157,6 +159,75 @@ test("BOT_AI_CONTEXT=0 semantics disable facts without disabling PERSONA.md", as
   await h.runtime.handleMessage("peer", { text: "hello", messageId: "M1", kind: "text" });
   assert.doesNotMatch(turns[0].operatorContext, /hidden\.42|polkadot-chat-agents|Tools:/);
   assert.match(turns[0].operatorContext, /Still operator-owned/);
+});
+
+// Spec 0006: a block counts only when it ENDS the reply, so the one-time
+// /help tip must not land after it (the first reply would show raw JSON).
+test("the first-reply tip goes before a trailing buttons block", async () => {
+  const answer = 'Pick\\n```buttons\\n{\\"rows\\":[[{\\"label\\":\\"A\\",\\"action\\":{\\"command\\":\\"a\\"}}]]}\\n```';
+  const h = makeRuntime({ script: `printf '%s\\n' '{"type":"result","result":"${answer}"}'` });
+  await h.runtime.handleMessage("PEER", { text: "hi", messageId: "M1", kind: "text" });
+  assert.match(h.delivered[0], /^Pick\n\n\(Tip: send \/help to see my commands\.\)\n\n```buttons\n/);
+  assert.ok(parseButtonsBlock(h.delivered[0]), "the block still parses");
+});
+
+// Spec 0006: the transport decides per peer whether buttons can be rendered;
+// the hint must follow that peer, or a brain would write blocks that always
+// degrade to the fallback list.
+test("the buttons hint is asked per peer from the transport", async () => {
+  const turns = [];
+  const asked = [];
+  const h = makeRuntime({
+    buildArgs: (turn) => {
+      turns.push(turn);
+      return ["-c", `printf '{"type":"result","result":"ok"}\\n'`];
+    },
+    operatorContext: {
+      username: "atlas.42",
+      transport: "polkadot-app",
+      policy: { capabilities: [], scope: "workspace" },
+      buttons: (peer) => { asked.push(peer); return peer === "able"; },
+    },
+  });
+  await h.runtime.handleMessage("able", { text: "hi", messageId: "M1", kind: "text" });
+  await h.runtime.handleMessage("plain", { text: "hi", messageId: "M2", kind: "text" });
+  assert.match(turns[0].operatorContext, /```buttons/);
+  assert.doesNotMatch(turns[1].operatorContext, /```buttons/);
+  assert.deepEqual(asked, ["able", "plain"]);
+});
+
+// Spec 0009: a group turn runs under the group's session key; the hint
+// names the room and its size, and the reply goes back with the group's
+// delivery context (the transport fans it out). Group history is separate
+// from the sender's 1:1 history.
+test("a group turn gets the group hint, its own session, and a delivery context the transport routes", async () => {
+  const turns = [];
+  const routed = [];
+  const h = makeRuntime({
+    buildArgs: (turn) => {
+      turns.push(turn);
+      return ["-c", `printf '{"type":"system","subtype":"init","session_id":"S-${turns.length}"}\\n{"type":"result","result":"ok"}\\n'`];
+    },
+    operatorContext: {
+      username: "atlas.42",
+      transport: "polkadot-app",
+      policy: { capabilities: [], scope: "workspace" },
+      group: (key) => (key === "group:g-1" ? { name: "Test group", size: 3 } : null),
+    },
+    chat: {
+      sendText: async () => {},
+      deliver: async (peer, text, context) => { routed.push([peer, context]); },
+      beginTurn: () => () => {},
+    },
+  });
+  await h.runtime.handleMessage("alice", { text: "[group Test group] alice.01: hi", commandText: "hi", messageId: "M1", kind: "text", sessionKey: "group:G-1", deliveryContext: { groupId: "G-1" } });
+  await h.runtime.handleMessage("alice", { text: "hi", messageId: "M2", kind: "text" });
+  await h.runtime.handleMessage("alice", { text: "[group Test group] alice.01: again", commandText: "again", messageId: "M3", kind: "text", sessionKey: "group:G-1", deliveryContext: { groupId: "G-1" } });
+  assert.match(turns[0].operatorContext, /You are in the group Test group with 3 people; address the sender by name\. Do not send tx \(transaction\) buttons in a group\./);
+  assert.doesNotMatch(turns[1].operatorContext, /You are in the group/, "no hint in the 1:1 turn");
+  assert.equal(turns[1].resume, null, "the 1:1 chat does not resume the group's session");
+  assert.equal(turns[2].resume, "S-1", "the group resumes its own session");
+  assert.deepEqual(routed.map(([, context]) => context), [{ groupId: "G-1" }, null, { groupId: "G-1" }], "the group's replies carry its delivery context");
 });
 
 test("final-text stream deltas reach the transport without changing the durable answer", async () => {
@@ -361,6 +432,75 @@ test("an engine failure delivers the apology, not silence", async () => {
   assert.equal(h.delivered.length, 1);
   assert.match(h.delivered[0], /couldn't reach my agent/);
   assert.ok(h.events.some((e) => e.event === "BOT_AI_FAILED"));
+});
+
+// A metered bot charges a turn only when onAnswer runs (index.mjs). The
+// user pays for the brain's answer, never for our failure to produce one.
+test("onAnswer runs for the brain's answer only: not for an error fallback or a command", async () => {
+  const failed = makeRuntime({ script: "echo nope >&2; exit 1" });
+  let failedAnswers = 0;
+  assert.equal(await failed.runtime.handleMessage("peer", { text: "hi", messageId: "M1", kind: "text" }, { onAnswer: () => { failedAnswers += 1; } }), true);
+  assert.match(failed.delivered[0], /couldn't reach my agent/);
+  assert.equal(failedAnswers, 0, "the apology is not an answer");
+
+  const ok = makeRuntime();
+  const seenAtAnswer = [];
+  await ok.runtime.handleMessage("peer", { text: "/ping", messageId: "M1", kind: "text" }, { onAnswer: () => seenAtAnswer.push("command") });
+  assert.deepEqual(seenAtAnswer, [], "a command reply is not a brain answer");
+  await ok.runtime.handleMessage("peer", { text: "hi", messageId: "M2", kind: "text" }, { onAnswer: () => seenAtAnswer.push(ok.delivered.length) });
+  assert.deepEqual(seenAtAnswer, [0], "called once, before the answer goes out (so the answer can carry the pending debit)");
+  assert.match(ok.delivered[0], /the answer/);
+});
+
+// Live 2026-09-24: a chat request with an empty opener ran `claude -p ""`,
+// which fails ("Input must be provided"), so a new user's first sight was
+// "couldn't reach my agent". An empty prompt must never reach the CLI.
+const OK_SCRIPT = `printf '{"type":"system","subtype":"init","session_id":"S1"}\\n{"type":"result","result":"Hi, welcome!","usage":{"input_tokens":1,"output_tokens":1}}\\n'`;
+const promptCapture = (script = OK_SCRIPT) => {
+  const prompts = [];
+  const h = makeRuntime({ buildArgs: (turn) => { prompts.push(turn.prompt); return ["-c", script]; } });
+  return { ...h, prompts };
+};
+
+for (const [label, text] of [["an empty", ""], ["a whitespace-only", "  \n\t "]]) {
+  test(`${label} opener runs the brain on the greeting prompt, is never charged, and never fails`, async () => {
+    const h = promptCapture();
+    let answers = 0;
+    assert.equal(await h.runtime.handleMessage("peer", { text, messageId: "M1", kind: "text", opener: true }, { onAnswer: () => { answers += 1; }, greeting: "Hello!" }), true);
+    assert.equal(h.prompts.length, 1);
+    assert.match(h.prompts[0], new RegExp(EMPTY_OPENER_PROMPT.replace(/[.]/g, "\\.")), "the brain greets in its persona, from a fixed prompt");
+    assert.equal(h.delivered.length, 1);
+    assert.match(h.delivered[0], /Hi, welcome!/);
+    assert.equal(answers, 0, "a synthetic greeting is not a paid answer");
+    assert.ok(!h.events.some((e) => e.event === "BOT_AI_FAILED"));
+    assert.ok(h.events.some((e) => e.event === "BOT_AI_SKIPPED_EMPTY" && e.fallback === "greeting"));
+  });
+}
+
+test("an empty opener whose greeting turn fails shows the greeting, not the apology", async () => {
+  const h = promptCapture("echo nope >&2; exit 1");
+  await h.runtime.handleMessage("peer", { text: "", messageId: "M1", kind: "text", opener: true }, { greeting: "Hello!" });
+  assert.deepEqual(h.delivered, ["Hello!"]);
+});
+
+test("any other empty prompt runs no engine turn and sends nothing", async () => {
+  const h = promptCapture();
+  let answers = 0;
+  assert.equal(await h.runtime.handleMessage("peer", { text: " ", messageId: "M1", kind: "text" }, { onAnswer: () => { answers += 1; } }), true);
+  assert.equal(h.prompts.length, 0, "the CLI is never spawned with empty input");
+  assert.deepEqual([h.delivered, h.sent, answers], [[], [], 0]);
+  assert.ok(h.events.some((e) => e.event === "BOT_AI_SKIPPED_EMPTY" && e.fallback === "none"));
+});
+
+test("a normal opener is unchanged: its text is the prompt and the answer is charged", async () => {
+  const h = promptCapture();
+  let answers = 0;
+  await h.runtime.handleMessage("peer", { text: "what is DOT?", messageId: "M1", kind: "text", opener: true }, { onAnswer: () => { answers += 1; }, greeting: null });
+  assert.equal(h.prompts.length, 1);
+  assert.match(h.prompts[0], /what is DOT\?/);
+  assert.doesNotMatch(h.prompts[0], /said nothing yet/);
+  assert.equal(answers, 1);
+  assert.ok(!h.events.some((e) => e.event === "BOT_AI_SKIPPED_EMPTY"));
 });
 
 test("/stop kills the running turn and the turn resolves without delivering", async () => {
@@ -763,12 +903,119 @@ test("downloaded attachments are privately staged for a turn then cleaned up", a
   });
   const msg = { text: "look", messageId: "M1", kind: "richText", attachments: [{ id: "abc123", downloaded: true, path: blob, mime: "image/jpeg", size: 9, fileKind: "image" }] };
   await h.runtime.handleMessage("peer", msg);
-  assert.match(stagedPath, new RegExp(`^${h.workspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/\\.pca-attachment-.+/0-abc123\\.jpg$`));
+  // <staging root>/<peer>/<turn>/<file>: outside the workspace, so a
+  // workspace Read grant never covers it.
+  assert.match(stagedPath, /\/pca-staged-[^/]+\/h[0-9a-f]{32}\/turn-[^/]+\/0-abc123\.jpg$/);
+  assert.equal(stagedPath.startsWith(`${h.workspace}${path.sep}`), false, "staged files never live in the workspace");
   assert.equal(buildInput.attachmentDir, path.dirname(stagedPath), "runners receive only the temporary attachment directory for scoped permissions");
   assert.equal(buildInput.workingDirectory, h.workspace, "runners also receive the primary cwd to deny its implicit Read access");
   assert.equal(fs.existsSync(stagedPath), false, "per-turn attachment copy must be removed");
   assert.equal(fs.existsSync(buildInput.attachmentDir), false, "the scoped attachment directory must be removed after the turn");
   assert.equal(msg.attachments[0].path, blob, "message metadata must retain the cache path after cleanup");
+});
+
+test("two peers' concurrent turns never share a staging directory, and neither can read the other's", async () => {
+  // Public bots run read,web with workspace scope. Peer A's photo must never
+  // be readable in peer B's turn, even when the two turns overlap.
+  const PEER_A = "a".repeat(64);
+  const PEER_B = "b".repeat(64);
+  const mediaDir = fs.mkdtempSync(path.join(os.tmpdir(), "pca-media-"));
+  const blobA = path.join(mediaDir, "photo-a.jpg");
+  const blobB = path.join(mediaDir, "photo-b.jpg");
+  fs.writeFileSync(blobA, "peer-a-private");
+  fs.writeFileSync(blobB, "peer-b-private");
+  const seen = new Map(); // peer -> { attachmentDir, argv, filesInDir }
+  const h = makeRuntime({
+    buildArgs: (input) => {
+      const peer = input.prompt;
+      // The real Claude policy for this turn: what the brain may read.
+      const argv = RUNNERS.claude.buildArgs({ ...input, policy: { capabilities: "read,web", scope: "workspace" } });
+      seen.set(peer, { attachmentDir: input.attachmentDir, argv, filesInDir: fs.readdirSync(input.attachmentDir) });
+      // Both turns stay open at the same time.
+      return ["-c", `sleep 0.3; printf '{"type":"result","result":"done"}\\n'`];
+    },
+    renderMessage: (message) => message.text,
+  });
+  const attach = (blob) => [{ id: "x", downloaded: true, path: blob, mime: "image/jpeg", size: 14, fileKind: "image" }];
+  await Promise.all([
+    h.runtime.handleMessage(PEER_A, { text: PEER_A, messageId: "A1", kind: "richText", attachments: attach(blobA) }),
+    h.runtime.handleMessage(PEER_B, { text: PEER_B, messageId: "B1", kind: "richText", attachments: attach(blobB) }),
+  ]);
+  const a = seen.get(PEER_A);
+  const b = seen.get(PEER_B);
+  assert.notEqual(a.attachmentDir, b.attachmentDir);
+  assert.equal(path.basename(path.dirname(a.attachmentDir)), PEER_A, "layout is <root>/<peer>/<turn>");
+  assert.equal(path.basename(path.dirname(b.attachmentDir)), PEER_B);
+  assert.notEqual(path.dirname(a.attachmentDir), path.dirname(b.attachmentDir), "peers never share a directory");
+  assert.deepEqual(a.filesInDir, ["0-photo-a.jpg"], "a turn directory holds only its own peer's files");
+  assert.deepEqual(b.filesInDir, ["0-photo-b.jpg"]);
+
+  const allowedOf = (argv) => argv[argv.indexOf("--allowedTools") + 1];
+  const readRule = (dir) => `Read(//${dir.replace(/^\/+/, "")}/**)`;
+  // The workspace stays readable for the persona; only the own turn
+  // directory is added. The other peer's directory and the staging root are
+  // not named, so dontAsk refuses them.
+  for (const [own, other] of [[a, b], [b, a]]) {
+    const allowed = allowedOf(own.argv);
+    assert.ok(allowed.includes(readRule(h.workspace)), "workspace reads stay allowed");
+    assert.ok(allowed.includes(readRule(own.attachmentDir)));
+    assert.ok(!allowed.includes(other.attachmentDir), "never the other peer's turn directory");
+    assert.ok(!allowed.includes(path.dirname(path.dirname(own.attachmentDir)) + "/**"), "never the staging root");
+    assert.ok(!own.attachmentDir.startsWith(`${h.workspace}${path.sep}`), "a workspace read cannot reach staged files");
+  }
+  // After the turns, nothing is left for anyone to find.
+  for (const turn of [a, b]) {
+    assert.equal(fs.existsSync(turn.attachmentDir), false, "turn directory is wiped");
+    assert.equal(fs.existsSync(path.dirname(turn.attachmentDir)), false, "peer directory is wiped once its last turn ends");
+  }
+});
+
+test("a failed turn still wipes its staging directory", async () => {
+  const blob = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pca-media-")), "doc.pdf");
+  fs.writeFileSync(blob, "bytes");
+  let attachmentDir = null;
+  const h = makeRuntime({
+    buildArgs: (input) => {
+      attachmentDir = input.attachmentDir;
+      return ["-c", "echo boom >&2; exit 3"];
+    },
+  });
+  await h.runtime.handleMessage("c".repeat(64), { text: "read it", messageId: "M1", kind: "richText", attachments: [{ id: "d", downloaded: true, path: blob, mime: "application/pdf", size: 5, fileKind: "file" }] });
+  assert.match(h.delivered[0], /couldn't reach my agent/);
+  assert.ok(attachmentDir);
+  assert.equal(fs.existsSync(attachmentDir), false);
+  assert.equal(fs.existsSync(path.dirname(attachmentDir)), false);
+});
+
+test("a web-guarded turn runs behind its own proxy, and a guard that cannot start fails the turn closed", async () => {
+  const opened = [];
+  const closed = [];
+  const guard = {
+    openTurn: async (peer) => {
+      opened.push(peer);
+      return {
+        env: { HTTPS_PROXY: "http://127.0.0.1:9", PCA_WEB_GUARD: "http://127.0.0.1:9/token" },
+        close: async () => { closed.push(peer); },
+      };
+    },
+  };
+  const h = makeRuntime({
+    webGuard: guard,
+    script: `printf '{"type":"result","result":"%s"}\\n' "$HTTPS_PROXY"`,
+  });
+  await h.runtime.handleMessage("peer-a", { text: "search", messageId: "M1", kind: "text" });
+  assert.match(h.delivered[0], /^http:\/\/127\.0\.0\.1:9/, "the CLI sees the turn's proxy");
+  assert.deepEqual(opened, ["peer-a"]);
+  assert.deepEqual(closed, ["peer-a"], "the proxy closes with the turn");
+
+  let spawned = false;
+  const broken = makeRuntime({
+    webGuard: { openTurn: async () => { throw new Error("listen failed"); } },
+    buildArgs: () => { spawned = true; return ["-c", "true"]; },
+  });
+  await broken.runtime.handleMessage("peer-a", { text: "search", messageId: "M1", kind: "text" });
+  assert.equal(spawned, false, "no CLI runs with open egress");
+  assert.match(broken.delivered[0], /couldn't reach my agent/);
 });
 
 test("tool-call markup never reaches the peer; the peer learns tools are off", async () => {

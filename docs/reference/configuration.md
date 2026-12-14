@@ -219,6 +219,28 @@ Do not publish the authenticated bridge port. The deploy container and resource
 limits help, but they cannot make a sensitive host mount or exposed bridge token
 safe.
 
+**Web egress guard (claude brain).** When `web` is granted, each turn gets its
+own forward proxy on `127.0.0.1`, and the CLI runs with `HTTPS_PROXY`,
+`HTTP_PROXY` and an empty `NO_PROXY`. The proxy resolves the host itself and
+connects only to an address it checked. It refuses 127/8, 10/8, 172.16/12,
+192.168/16, 169.254/16, 100.64/10, 0/8, multicast, ::1, fc00::/7, fe80::/10,
+IPv4-mapped forms of these, the container's own addresses, and the bridge port
+on any address. WebSearch runs at the model provider and opens no connection,
+so a flag-level `PreToolUse` hook asks the same guard before each search. Both
+share `BOT_WEB_TURN_BUDGET` and `BOT_WEB_DAILY_BUDGET`. Log events:
+`BOT_WEB_FETCH` (peer, host, port, bytes), `BOT_WEB_SEARCH`, and
+`BOT_WEB_BLOCKED` (peer, host or tool, reason: `private-address`,
+`own-address`, `bridge-port`, `dns-failed`, `turn-budget`, `daily-budget`).
+The model API host (`api.anthropic.com:443`) passes without a count. The guard
+does not bound `bash`, and the `codex`, `opencode` and `kimi` brains do not use
+it (`BOT_WEB_UNGUARDED`).
+
+**Attachment staging.** A turn's attachments are copied to
+`<staging root>/<peer>/<turn>/`, outside the workspace, and only that directory
+is granted to the brain. pca deletes it when the turn ends, on success,
+failure or `/stop`. In a deployed container, the staging root and each peer
+directory are root-owned and mode 0711, so the agent cannot list them.
+
 The dedicated bot container is the concrete isolation boundary. The transport
 keeps the chat seed, session state, and bridge token in `/state`, inaccessible to
 the non-root agent. Do not mount unrelated host repositories, credentials,
@@ -332,8 +354,10 @@ the directory is sensitive even if no model session has been created.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `BOT_AI_TOOL_CAPABILITIES` | `""` | Comma-separated portable direct-agent outcomes: `read`, `write`, `bash`. Empty disables tools; `write` includes `read`, and `bash` includes both. **gen (run/deploy)** |
+| `BOT_AI_TOOL_CAPABILITIES` | `""` | Comma-separated portable direct-agent outcomes: `read`, `write`, `bash`, `web`, `subagents`. Empty disables tools; `write` includes `read`, and `bash` includes both. A public bot uses `read,web` only: never `write` or `bash`. **gen (run/deploy)** |
 | `BOT_AI_TOOL_SCOPE` | `workspace` | `workspace` scopes native file tools to the current project and staged attachments. `container` deliberately grants native file tools all files visible to the non-root agent account. Bash uses the agent process boundary in either scope. **gen (run/deploy)** |
+| `BOT_WEB_TURN_BUDGET` | 10 | `claude` brain with `web`: the most web fetches plus WebSearch calls in one turn. The next one is refused and logged as `BOT_WEB_BLOCKED` (`turn-budget`). |
+| `BOT_WEB_DAILY_BUDGET` | 50 | `claude` brain with `web`: the most web fetches plus WebSearch calls for one peer in one UTC day, across turns (`daily-budget`). Kept in memory; a restart resets it. |
 | `BOT_AI_AGENT_UID` / `BOT_AI_AGENT_GID` | unset | Drop the spawned agent to this uid/gid so it can't read `/state` or the seed. **gen (deploy: 1000)** |
 | `BOT_AI_IDLE_TIMEOUT_MS` | 600000 | Kill a turn that has emitted nothing for this long (wedge backstop). |
 | `BOT_AI_MAX_MS` | 3600000 | Hard per-turn wall-clock cap. |
@@ -362,7 +386,8 @@ intentionally returns a direct bot to the no-tools default.
 | `--allowed-tools read` | inspect staged/workspace files |
 | `--allowed-tools read,write` | normal file outcomes (`write` includes `read`) |
 | `--allowed-tools read,write,bash` | files plus command execution |
-| `--allowed-tools read,write,bash,web` | the above plus web search/fetch (unscoped egress) |
+| `--allowed-tools read,web` | **the public-bot profile:** read-only workspace and own staged attachments, plus web search/fetch through the egress guard (claude) |
+| `--allowed-tools read,write,bash,web` | files, commands and web; `bash` makes egress unbounded. Never for a public bot |
 | `--tool-scope workspace` | native file tools confined to the selected project and staged attachments |
 | `--tool-scope container` | native file tools see everything the non-root agent account can |
 | *(no tool flag)* | no-tools default, workspace scope |
@@ -387,13 +412,161 @@ never replaced: PCA writes `.pca/OPERATOR-CONTEXT.md`, logs
 `BOT_AI_CONTEXT_FILE_SKIPPED`, and uses a first-prompt fallback for each fresh
 session. Claude delivers the same facts through its system-prompt option.
 
+### Bot info (`botinfo.json`)
+
+Spec 0008 bot info: the name, description, greeting and command menu that a
+chat client shows for the bot. The file is `botinfo.json` in
+`BOT_AI_WORKSPACE`, next to `PERSONA.md`. It is operator-owned: `pca create`
+and `pca run` write it once with defaults, and never overwrite it. The bot
+reads it for each send (on request accept and on `/start`), so an edit needs
+no restart. See [the protocol page](../explanation/protocol.md#bot-info-spec-0008).
+
+The seeded file for a direct-engine or bridge bot named `guide`:
+
+```json
+{
+  "kind": 1,
+  "name": "guide",
+  "description": "A bot on Polkadot",
+  "greeting": "Hello!",
+  "commands": [
+    { "name": "help", "description": "list these commands" },
+    { "name": "reset", "description": "start a fresh session (forget our conversation so far)" },
+    { "name": "stop", "description": "stop what I'm currently working on" },
+    { "name": "model", "description": "show the active model" },
+    { "name": "file", "description": "save, retrieve, list, or remove durable files" },
+    { "name": "usage", "description": "show tokens and cost spent on this chat since my last restart" },
+    { "name": "ping", "description": "check the bot is alive" }
+  ]
+}
+```
+
+| Field | Default | Rule |
+|---|---|---|
+| `kind` | `1` for `claude`, `codex`, `opencode`, `kimi`, `bridge`; `0` for `echo` | `0` bot, `1` agent (an AI acting for a person), `2` person-operated service |
+| `name` | the bot name | 1 to 40 characters |
+| `description` | `A bot on Polkadot` | up to 280 characters; clients show it under the name |
+| `greeting` | `Hello!` | up to 280 characters; clients show it once; the bot also sends it as a text on `/start` |
+| `commands` | the chat command catalog (the `/help` list); `[]` for `echo` | up to 32 of `{ "name", "description" }`; a name has 1 to 32 characters, no `/`, no spaces; a description up to 80 characters. Add the bot's own commands here. |
+| `balance` | none | optional (spec 0008 v2): where a client reads "your balance with this bot". An object `{ "chainId", "contract", "selector", "decimals", "unit", "perReply", "label" }`: `chainId` is the genesis hash (0x + 64 hex), `contract` 0x + 40 hex, `selector` 0x + 8 hex (a view that takes the caller's address, such as `balanceOf(address)` = `0x70a08231`), `decimals` 0 to 255, `unit` 1 to 16 characters, `perReply` a decimal string in the same units as the returned value or `null`, `label` 1 to 40 characters. An unknown key is an error. The spec 0008 v3 `pending` is not a file key: a meter bot sets it on each send. |
+
+- A missing field takes its default; a missing file means all defaults.
+- An unknown field (a typo such as `greting`) or a value over a limit makes
+  the file invalid: the bot logs `BOT_BOTINFO_INVALID` and sends no bot info.
+- There is no `version` field. The bot keeps `{ hash, version }` in
+  `botinfo.state.json` next to the file and adds 1 when the content changes.
+  Do not edit that file.
+- The commands the bot lists do not change what it answers. List a command
+  only if the brain handles it.
+- `pca deploy` does not upload `botinfo.json`. A deployed bot reads the file
+  in its remote workspace, and uses the defaults when there is none.
+- A direct engine with the `write` tool can edit files in its workspace,
+  `botinfo.json` included.
+
+### Transactions: meter, faucet and coin flip (spec 0007)
+
+Both features are off unless their variables are set. See
+[protocol: Transactions](../explanation/protocol.md#transactions-spec-0007).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BOT_METER_CONTRACT` | unset | 0x address (20 bytes) of a deployed Meter contract (`contracts/meter/`). With `BOT_METER_CHAIN`, turns on pay-as-you-go replies. The bot's wallet account must be the contract's operator and must hold funds for fees. Direct brains only (not `bridge`). |
+| `BOT_METER_CHAIN` | unset | wss endpoint(s) of the chain that holds the contract, comma-separated (fallbacks after the first), e.g. `wss://asset-hub-paseo-rpc.n.dwellir.com,wss://sys.turboflakes.io/asset-hub-paseo`. |
+| `BOT_METER_PRICE` | `1000000000` | Price of one reply in plancks (default 0.1 PAS). |
+| `BOT_METER_BATCH_REPLIES` | `5` | Charge a user's pending debit in one extrinsic when this many metered replies are pending (1 = one charge per reply). |
+| `BOT_METER_BATCH_MS` | `600000` | Charge a user's pending debit this long after the first pending reply (default 10 min), whatever the count. The bot also charges every pending debit on SIGINT/SIGTERM and before it refuses a reply. |
+| `BOT_FAUCET_KEY` | unset | Turns on `/drip`. A derivation path of the **public** Substrate dev phrase (`bottom drive obey lake curtain smoke basket hold race lonely fit walk`), e.g. `//Alice`. Only dev-phrase accounts are acceptable: the value can never be a phrase or a seed, because anyone can ask a public faucet for funds. |
+| `BOT_FAUCET_AMOUNT` (and `BOT_FAUCET_COOLDOWN_MS`, default 0 = no per-account cooldown) | `10000000000` | Plancks sent per drip (default 1 PAS). |
+| `BOT_FAUCET_CHAIN` | devnet Asset Hub | wss endpoint(s) for the faucet transfers, comma-separated. |
+| `BOT_FLIP_CONTRACT` | unset | 0x address (20 bytes) of a deployed Flip contract (`contracts/flip/`). Turns on the coin flip: every message is answered with a "Stake 0.5 PAS" `tx` button, and settlements are posted to both players as references. Use the `echo` brain; no brain turn runs. The bot signs nothing, so its wallet needs no funds. |
+| `BOT_FLIP_CHAIN` | devnet Asset Hub | wss endpoint(s) of the chain that holds the Flip contract, comma-separated. |
+| `BOT_DAO_CONTRACT` | unset | 0x address (20 bytes) of a deployed Dao contract (`contracts/dao/`; devnet Asset Hub: `0x073f0e29750b26286befd15619d24ee77e014d87`). Turns on DAO chat in v2 groups where the bot is an admin: `/propose <title> \| <amount> PAS to <username>` and `/proposals`. The bot signs `setMembers` and `propose`, so its wallet needs funds on the chain (the live proof spent 0.032 PAS for the account mapping, three members and one proposal). With the `echo` brain, other group messages get no answer. The bot refuses a `/propose` whose recipient's account has no Revive mapping (the payment would go to an address the person cannot reach) or whose amount is more than the group's treasury (see below). |
+| `BOT_DAO_CHAIN` | devnet Asset Hub | wss endpoint(s) of the chain that holds the Dao contract, comma-separated. |
+| `BOT_DAO_VOTING_SECS` | `86400` | Voting period of a new proposal, 30 s to 30 days. |
+| `BOT_COLOR_SWATCH` | unset | `1` turns on colour swatches (the pcdcolor demo bot). In a DM, a message with a hex code (`#RRGGBB`, `#RGB`, or a bare 6-digit word that mixes digits and letters such as `ff8800`) is answered with a 512×512 PNG swatch, caption `#RRGGBB — <CSS name if known>`, and no brain turn. A PNG image (8-bit RGB or RGBA) or a JPEG image (decoded by `jpeg-js`) is answered with a swatch of its dominant colour, caption `Dominant #RRGGBB · average #RRGGBB`; other formats get a text reply. A brain answer that contains a hex code goes out as a swatch whose caption is `#RRGGBB — <the answer's **bold** name>` and the rest of the answer. The swatch is a spec 0012 attachment on Bulletin (one message; on devnet the bot needs `BOT_BULLETIN_AUTHORIZER=//Eve`); without Bulletin the caption goes out as text. Group turns are unchanged. |
+
+#### DAO treasury: `fund()`
+
+Execution pays from the group's treasury on the Dao contract, not from the
+bot's wallet. Nobody fills it automatically:
+
+1. Get the group key: `keccak256(<group id>)` (`daoGroupKey` in
+   `bot-core/lib/revive-chain.mjs`).
+2. Any account calls `fund(groupKey)` (selector `0xbf14c119`) with a value
+   in PAS. The contract emits `Funded(groupId, from, amount)`.
+3. `treasury(groupKey)` returns the balance. The bot reads it on each
+   `/propose` and refuses an amount above it with the balance in the reply.
+
+Vote stakes never go into the treasury. A recipient must have a Revive
+mapping before a proposal to them: any contract call maps the account (for
+example one message to the Meter bot). See the contract spec,
+`docs/spec/contracts/dao.md` in polkadot-chat-desktop.
+
+#### The `pcddao` demo persona
+
+A group admin bot for DAO chat. Brain: `echo` (the DAO commands never reach
+a brain, and `echo` stays quiet in the group). Environment:
+`BOT_DAO_CONTRACT=0x073f0e29750b26286befd15619d24ee77e014d87` (devnet Asset
+Hub); fund the bot's wallet (about 0.05 PAS covers the mapping, the member
+list and a few proposals). Add the bot to a v2 group as an admin.
+
+`workspace/PERSONA.md`:
+
+```md
+You are pcddao, the treasury clerk of a group chat. You run proposals on the
+Dao contract. A member types /propose <title> | <amount> PAS to <username>;
+you post the proposal with Vote yes and Vote no buttons and pin it. Members
+stake 0.1 PAS to vote and get the stake back after the vote. When the vote
+closes you post the result; anyone can press Execute on a passed proposal.
+You never sign for a member. Be short and exact about amounts.
+```
+
+`workspace/botinfo.json`:
+
+```json
+{
+  "kind": 0,
+  "name": "pcddao",
+  "description": "Group treasury votes on Polkadot: propose a payment, members stake to vote, anyone executes a passed proposal.",
+  "greeting": "Add me to a group as an admin. Fund the group treasury, then type /propose <title> | <amount> PAS to <username>.",
+  "commands": [
+    { "name": "propose", "description": "<title> | <amount> PAS to <username>: propose a payment" },
+    { "name": "proposals", "description": "list the open and passed proposals" },
+    { "name": "help", "description": "list these commands" }
+  ]
+}
+```
+
+`/help` is answered by a direct engine (`claude`, `codex`, `opencode`,
+`kimi`), not by `echo`. With `echo`, remove the `help` line (a listed command
+must be one the bot answers).
+
+The meter, faucet, coin flip and DAO use the chain's metadata directly (papi's
+unsafe API), so no descriptors are generated for the chain. The meter's Top
+up button and the coin flip's Stake button expire 10 minutes after they are
+sent.
+
+The `pcdmeter` hint, for example:
+
+```json
+"balance": {
+  "chainId": "0xd6eec26135305a8ad257a20d003357284c8aa03d0bdb2b357ab0a22371e11ef2",
+  "contract": "0x30b0c001431a1addb8c11a060ada4d6a7033cf21",
+  "selector": "0x70a08231",
+  "decimals": 18,
+  "unit": "PAS",
+  "perReply": "100000000000000000",
+  "label": "with Meter"
+}
+```
+
 ### Replies & live replies
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `BOT_REPLY_CHUNK_BYTES` | 4000 | Long answers are split into parts ≤ this many UTF-8 bytes (paragraph/code-fence aware). |
 | `BOT_THINKING_TEXT` | "🤔 One moment — thinking…" | Placeholder text; empty disables it. |
-| `BOT_THINKING_AFTER_MS` | 5000 | Post the placeholder if no reply within this delay. |
+| `BOT_THINKING_AFTER_MS` | 5000 | Post the placeholder if no reply within this delay. While the `botinfo` or the `typing` extension is on (`botinfo` is on by default), the client shows its own "working" state, so the delay is at least 20000 and the first frame is the progress status instead of `BOT_THINKING_TEXT` (spec 0005). |
 | `BOT_LIVE_EDIT_MIN_MS` / `BOT_LIVE_EDIT_MAX_MS` | 3000 / 15000 | Live-edit throttle (escalating). |
 | `BOT_LIVE_HEARTBEAT_MS` | 5000 | Typing refresh and elapsed-clock frame cadence; stays below the T3ams client's 6-second typing expiry. |
 | `BOT_LIVE_ACK_TIMEOUT_MS` | 60000 | Give up gating edits on the peer's ACK after this. |
@@ -402,6 +575,8 @@ session. Claude delivers the same facts through its system-prompt option.
 | `BOT_LIVE_TTL_MS` | 600000 | A placeholder never finalized resolves to a timeout note. |
 | `BOT_LIVE_TIMEOUT_TEXT` | auto | That timeout note's text. |
 | `BOT_OUTBOUND_ACK_GRACE_MS` | 60000 | How long an un-ACKed statement holds the channel slot before a queued one takes over. |
+| `BOT_PROTOCOL_EXTENSIONS` | all but `typing` | Protocol extensions the bot may send; each goes only to a peer whose every device listed its kind in `capabilities` (spec 0013): `deleted` (RFC-0003), `buttons` (spec 0006), `typing` and `seen` (spec 0005), `botinfo` (spec 0008), `txref` (spec 0007 transaction references), `groups` (spec 0009 fan-out groups; off = every group kind is ignored). Unset = every one except `typing` (a bot does not send typing: each signal is one Statement Store submission, and the client shows a local "working" state for a known bot); `none` = none, and the bot sends no capabilities (a baseline client, as a phone); a comma list = only those named (the only way to turn `typing` on). With `buttons` off, or to a peer that did not list buttons, buttons go out as a numbered text list. Receiving every extension is always on. |
+| `BOT_LOG_LEVEL` | unset | `debug` also prints debug events (`BOT_RECEIVED_TYPING`, `BOT_RECEIVED_SEEN`), marked `level: "debug"`. |
 
 T3ams uses the same placeholder, progress, final-wait, timeout, and chunk
 settings. Unlike the default transport, it has native typing, edit, and reaction
@@ -422,11 +597,26 @@ peer-ACK gate.
 | `BOT_MEDIA_MAX_CONCURRENT_DOWNLOADS` | 2 | Concurrent HOP downloads. |
 | `BOT_MEDIA_DOWNLOAD_QUEUE_CAP` | 100 | Download queue depth. |
 | `BOT_MEDIA_MAX_INFLIGHT_BYTES` | max(2 x single-file cap + 4 MiB, 64 MiB) | Reserved in-memory budget across attachment downloads. |
-| `BOT_HOP_TIMEOUT_MS` | 120000 | Per-download deadline. |
+| `BOT_HOP_TIMEOUT_MS` | 120000 | Per-download deadline floor. The deadline and each claim's timeout grow with the bytes at 16 KB/s (a 2 MB entry gets 125 s); `HOP_DOWNLOADED` logs the effective rate. |
 | `BOT_HOP_RPC_FRAME_MAX_BYTES` | 4.5 MB | Max HOP RPC frame. |
 | `BOT_HOP_ALLOW_INSECURE` | `0` | Tests only: permit `ws://` and IP-literal hosts. The `sandbox` profile permits them by itself (its HOP node is on loopback). |
 | `BOT_HOP_UPLOAD_NODE` | `""` | Operator-pinned HOP endpoint for returning files. It must match `BOT_HOP_ALLOWED_NODES` in production and needs an active Bulletin allowance. |
 | `BOT_HOP_UPLOAD_TIMEOUT_MS` | 120000 | Whole-upload deadline. |
+
+### Attachments (Bulletin, spec 0012)
+
+Kind-250 attachments are on by default on the `devnet` and `paseo` profiles
+(the profile's Bulletin node and gateway); the `sandbox` profile has none
+unless `BOT_BULLETIN_ENDPOINT` is set. Downloads share the HOP limits above
+(`BOT_MEDIA_*`). See [Files & storage](/guide/files#bulletin-attachments-spec-0012).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `BOT_BULLETIN_ENDPOINT` | the profile's Bulletin node | Bulletin RPC node for stores and `bitswap_v1_get`. Its genesis must match the profile. |
+| `BOT_BULLETIN_GATEWAY` | the profile's IPFS gateway | HTTPS prefix ending in `/ipfs/`; the last fetch source. |
+| `BOT_BULLETIN_AUTHORIZER` | `""` | Named testnets only: a public dev key path (for example `//Eve`) that grants the bot's `//allowance//bulletin//chat` account when its authorization runs short. Refused on any other chain. |
+| `BOT_BULLETIN_BUDGET_MB` | 64 | Uploaded ciphertext per UTC day (ledger in `BOT_STATE_DIR/bulletin-budget.json`). |
+| `BOT_BULLETIN_BUDGET_TXS` | 100 | Bulletin store transactions per UTC day. |
 
 ### Durable files
 
@@ -801,8 +991,9 @@ received the operation. Reactions and typing are not model prompts.
 | `BOT_SUBSCRIBE` | `1` | `0` = poll-only (disable subscription ingress). |
 | `BOT_POLL_MS` | 2000 | Poll cadence when subscription is unhealthy/disabled. |
 | `BOT_SWEEP_MS` | 30000 | Reconciliation sweep cadence while subscription is healthy. |
-| `BOT_HEARTBEAT_MS` | 30000 | Subscription liveness heartbeat interval. |
+| `BOT_HEARTBEAT_MS` | 120000 | Subscription liveness heartbeat interval. Each heartbeat is one Statement Store submission (30 per hour at the default). |
 | `BOT_QUERY_TIMEOUT_MS` | 15000 | Deadline for every chain query/submit. |
+| `BOT_IDENTIFIER_RETRY_MS` | 600000 | How long a chat request whose sender has no identifier key yet is held. The lookup is retried at 5 s, 10 s, 20 s, 40 s, 60 s, then every 60 s; the request is dropped (`BOT_OPENER_NO_IDENTIFIER`) when the window closes. |
 | `BOT_REQUEST_LOOKBACK_DAYS` / `BOT_REQUEST_FUTURE_DAYS` | 7 / 2 | Opener request-topic day window. |
 | `BOT_TOPIC_BATCH` | 16 | Topics per `matchAny` query batch. |
 | `BOT_DISPATCH_CONCURRENCY` | 4 | Global keyed-dispatcher worker budget. |

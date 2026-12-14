@@ -12,6 +12,7 @@
 //   GET  /media/<id>                 -> bytes of a downloaded attachment
 //   GET/PUT/DELETE /files/<chat_id>[/<path>] -> durable peer-scoped files
 //   POST /send  {chat_id, text?, file_path?, reply_to?, edit_of?} -> publish a reply / file / quote / edit
+//                                       ({group_id, text} fans a reply out to a spec 0009 group)
 //   POST /react {chat_id, message_id, emoji, remove?} -> emoji reaction
 //   POST /typing {chat_id}           -> no-op (best effort)
 //
@@ -27,7 +28,7 @@
 //   BOT_THINKING_TEXT + BOT_THINKING_AFTER_MS (5000) — ack sent if no reply by then,
 //   BOT_GREET (0; 1 = message allowlisted owners on first start) + BOT_GREET_TEXT,
 //   BOT_SUBSCRIBE (1; 0 = poll-only), BOT_SWEEP_MS (30000, sweep cadence while the
-//   subscription is healthy), BOT_HEARTBEAT_MS (30000), BOT_PEER_IDENTIFIER_KEYS
+//   subscription is healthy), BOT_HEARTBEAT_MS (120000), BOT_PEER_IDENTIFIER_KEYS
 //   ("peerhex=containerhex,..." — pin 65-byte on-chain identifier-key
 //   containers in front of the directory lookup).
 //   Attachments: BOT_MEDIA_MAX_BYTES (32MB), BOT_MEDIA_TTL_HOURS (48),
@@ -40,6 +41,11 @@
 //   BOT_FILE_MAX_PEER_ENTRIES (500). File delivery additionally needs
 //   BOT_HOP_UPLOAD_NODE (operator-pinned HOP URL) and a provisioned Bulletin
 //   allowance for the derived //allowance//bulletin//chat account.
+//   Bulletin attachments (spec 0012, kind 250): BOT_BULLETIN_ENDPOINT (default:
+//   the profile's Bulletin node; empty profile = off), BOT_BULLETIN_GATEWAY,
+//   BOT_BULLETIN_AUTHORIZER (named testnets only: a dev key path such as //Eve
+//   that grants the bot's //allowance//bulletin//chat account when it runs
+//   short), BOT_BULLETIN_BUDGET_MB (64) / BOT_BULLETIN_BUDGET_TXS (100) per UTC day.
 //   Durable backlog: BOT_MAX_OWED_REPLIES (2000), BOT_MAX_OWED_BYTES (16MB).
 //   Replies: BOT_REPLY_CHUNK_BYTES (4000) — long answers are split into parts
 //   of at most this many UTF-8 bytes (paragraph/code-fence aware).
@@ -71,20 +77,39 @@ import { timingSafeEqual } from "node:crypto";
 import { blake2b } from "@noble/hashes/blake2.js";
 import { createStateStore } from "./lib/session-store.mjs";
 import { createAgentRuntime } from "./lib/agent-runtime.mjs";
-import { buildOperatorContext } from "./lib/agent-context.mjs";
+import { buildOperatorContext, groupHint } from "./lib/agent-context.mjs";
 import { createPeerClock } from "./lib/peer-clock.mjs";
 import { commandCatalog, resolveModelPolicy } from "./lib/commands.mjs";
 import { splitMessageText } from "./lib/chunk.mjs";
 import { createOutboundLanes } from "./lib/outbound-lanes.mjs";
+import { createDeletionLedger, createExtensionObserver, createMessageDeleter, parseProtocolExtensions } from "./lib/message-deletion.mjs";
+import { EXTENSION_KINDS, capabilitiesKey, chooseAttachmentRail, createCapabilitiesSent, createPeerCapabilities, ownCapabilities } from "./lib/capabilities.mjs";
+import { TYPING_MIN_INTERVAL_MS, TYPING_PLACEHOLDER_AFTER_MS, TYPING_TTL_MS, createTypingAndSeen } from "./lib/typing-seen.mjs";
+import { buttonsFallbackText, extractButtonsBlock } from "./lib/buttons-block.mjs";
+import { buttonPressText, createSentButtons } from "./lib/button-presses.mjs";
+import { createBotInfoSent, createPeerBotInfo, defaultBotInfo, loadBotInfo } from "./lib/bot-info.mjs";
+import { createGroups, groupSessionKey } from "./lib/groups.mjs";
+import { createGroupsV2 } from "./lib/groups-v2.mjs";
+import { createGroupAdmin, isGroupAdminCommand } from "./lib/group-admin.mjs";
+import { groupExpiryFactory, pairwiseSecret } from "./lib/group-keys.mjs";
 import { createWorkspaces } from "./lib/workspaces.mjs";
 import { downloadP2PFile, uploadP2PFile, validateHopUrl } from "./lib/hop-client.mjs";
+import { bulletinConfig, createBulletin, createUploadBudget } from "./lib/bulletin.mjs";
+import { makePng, pngDimensions } from "./lib/png.mjs";
 import { createMediaStore } from "./lib/media-store.mjs";
 import { createFileStore } from "./lib/file-store.mjs";
 import { createFileCommandHandler } from "./lib/file-commands.mjs";
 import { createDeferredProgressTracker, createLiveReplies, renderTurnStats } from "./lib/live-reply.mjs";
 import { RUNNERS, resolveEngine, ENGINES, assertEngineToolPolicy, toolPolicyEnforcement } from "./lib/runners.mjs";
 import { ToolPolicyError, hasToolCapability, toolPolicyFromEnvironment, toolPolicySummary } from "./lib/tool-policy.mjs";
+import { createWebGuard, DEFAULT_WEB_DAILY_BUDGET, DEFAULT_WEB_TURN_BUDGET } from "./lib/web-guard.mjs";
 import { createKeyedDispatcher } from "./lib/keyed-dispatcher.mjs";
+import { createReviveChain } from "./lib/revive-chain.mjs";
+import { createMeter, DEFAULT_METER_PRICE, METER_BATCH_MS, METER_BATCH_REPLIES, parsePlancks } from "./lib/meter.mjs";
+import { createFaucet, DEFAULT_FAUCET_AMOUNT, faucetPairFromPath } from "./lib/faucet.mjs";
+import { createFlip } from "./lib/flip.mjs";
+import { createDao, DEFAULT_DAO_VOTING_SECS } from "./lib/dao.mjs";
+import { createColorSwatch } from "./lib/color.mjs";
 import { createClient as createPapiClient } from "polkadot-api";
 import { getWsProvider, WsEvent } from "polkadot-api/ws";
 import { paseoPeopleNext, productsDevnetPeople } from "./lib/descriptors.mjs";
@@ -99,6 +124,7 @@ import {
 } from "./lib/network-config.mjs";
 import { metadataCache } from "./lib/chain-client.mjs";
 import { createChainDirectory, createSandboxDirectory } from "./lib/people-directory.mjs";
+import { DEFAULT_IDENTIFIER_RETRY_MS, createIdentifierWait } from "./lib/identifier-wait.mjs";
 import { createLazyClient, createPapiStatementStoreAdapter } from "@novasamatech/statement-store";
 import { deriveSr25519PairFromSeed } from "./vendor/lib/wallet-keys.mjs";
 import { withTimeout, runWithConcurrency } from "./vendor/lib/async-utils.mjs";
@@ -121,9 +147,20 @@ import {
   encodeOpaqueReactionMessage,
   encodeOpaqueReplyMessage,
   encodeOpaqueEditedMessage,
+  encodeOpaqueDeletedMessage,
+  encodeOpaqueBotInfoMessage,
+  encodeOpaqueButtonsMessage,
+  encodeOpaqueTransactionReferenceMessage,
+  encodeOpaqueTypingMessage,
+  encodeOpaqueSeenMessage,
+  TYPING_KINDS,
   encodeOpaqueDataChannelClosedMessage,
   encodeOpaqueChatAcceptedMessage,
   encodeOpaqueDeviceChatAcceptedMessage,
+  encodeOpaqueGroupControlMessage,
+  encodeOpaqueCapabilitiesMessage,
+  CAPABILITY_FEATURES,
+  ATTACHMENT_LIMITS,
   encodeSessionRequestPayload,
   encodeSessionResponsePayload,
   submitAppStatement,
@@ -473,6 +510,50 @@ const toAttachmentMeta = (a) => ({
   ...(a.width != null ? { width: a.width, height: a.height } : {}),
   ...(a.duration != null ? { duration: a.duration } : {}),
 });
+// Spec 0012: a decoded kind-250 item -> the same journal-able metadata. The
+// id is the first chunk's content hash (unique per ciphertext). "bulletin"
+// holds the key: key material, like ticketHex — never logged or bridged.
+const hexOf = (b) => norm(bytesToHex(b));
+const toBulletinAttachmentMeta = (item) => ({
+  id: hexOf(item.chunks[0]),
+  source: "bulletin",
+  mime: item.mime,
+  size: item.size,
+  fileKind: item.media.kind === "file" ? "general" : item.media.kind,
+  ...(item.name ? { name: item.name } : {}),
+  ...(item.media.width != null ? { width: item.media.width, height: item.media.height } : {}),
+  ...(item.media.durationMs != null ? { duration: item.media.durationMs } : {}),
+  bulletin: {
+    key: hexOf(item.key), nonce: hexOf(item.nonce), chunkSize: item.chunkSize,
+    chunks: item.chunks.map(hexOf), genesis: hexOf(item.store.genesis),
+    mirror: item.store.mirror, expiresAt: item.expiresAt,
+  },
+});
+const bulletinItemOf = (a) => ({
+  size: a.size, key: hexToBytes(a.bulletin.key), nonce: hexToBytes(a.bulletin.nonce),
+  chunkSize: a.bulletin.chunkSize, chunks: a.bulletin.chunks.map(hexToBytes),
+  store: { kind: "bulletin", genesis: hexToBytes(a.bulletin.genesis), mirror: a.bulletin.mirror ?? null },
+  expiresAt: a.bulletin.expiresAt,
+});
+// Every attachment rail of one decoded message: richText FileVariant 0 (HOP)
+// and 1 (Bulletin, spec 0014), and kind 250 (Bulletin, read only). Kind 250's
+// caption is the message text. A variant-1 item decodes to the 0012 item
+// shape, so both Bulletin forms share one path.
+const richTextAttachments = (attachments) => (attachments ?? []).flatMap((a) => (a.kind === "p2pMixnetFile"
+  ? [toAttachmentMeta(a)]
+  : a.kind === "bulletinFile" ? [toBulletinAttachmentMeta(a)] : []));
+const bulletinItemsOf = (m) => (m.kind === "attachment" ? m.items : (m.richText?.attachments ?? []).filter((a) => a.kind === "bulletinFile"));
+const attachmentsOf = (m) => (m.kind === "attachment"
+  ? m.items.map(toBulletinAttachmentMeta)
+  : richTextAttachments(m.richText?.attachments));
+const logAttachmentReceived = (from, m, extra = {}) => {
+  const items = bulletinItemsOf(m);
+  if (!items.length) return;
+  log("BOT_ATTACHMENT_RECEIVED", {
+    from, messageId: m.messageId, form: m.kind === "attachment" ? "kind250" : "variant1", ...extra,
+    items: items.map((i) => ({ mime: i.mime, size: i.size, media: i.media.kind, chunks: i.chunks.length, ...(i.media.width != null ? { width: i.media.width, height: i.media.height } : {}) })),
+  });
+};
 // Every consumer of a message expects non-empty text, so caption-less
 // attachments get a synthesized placeholder.
 const synthesizeText = (caption, attachments) =>
@@ -548,6 +629,16 @@ const downloadAttachment = (attachment) => {
     // waiting for capacity.
     const present = cachedAttachmentPath(attachment.id, declaredSize);
     if (present) return present;
+    if (attachment.source === "bulletin") {
+      if (!bulletin) throw new Error("Bulletin attachments are not configured on this bot");
+      const got = await bulletin.download(bulletinItemOf(attachment));
+      const saved = mediaStore.save(attachment.id, got.plaintext, attachment.mime);
+      log("BOT_ATTACHMENT_FETCHED", {
+        id: attachment.id.slice(0, 16), mime: attachment.mime, bytes: got.plaintext.length,
+        ciphertextBytes: got.ciphertextBytes, chunks: got.sources.length, sources: got.sources, ms: got.ms, verified: true,
+      });
+      return saved;
+    }
     const bytes = await downloadP2PFile({
       wssUrl: attachment.wssUrl,
       identifier: hexToBytes(attachment.id),
@@ -633,6 +724,24 @@ if (hopUploadNode) {
   });
 }
 
+// Spec 0012: the Bulletin client signs with the same allowance account HOP uses.
+let bulletin = null;
+try {
+  const cfg = bulletinConfig(env, networkProfile);
+  if (cfg) {
+    bulletin = createBulletin({
+      ...cfg,
+      signerPair: hopUploadPair,
+      budget: createUploadBudget({ limit: cfg.budgetLimit, file: path.join(env.BOT_STATE_DIR, "bulletin-budget.json") }),
+      log,
+    });
+    log("BOT_BULLETIN_CONFIGURED", { account: bulletin.address, host: new URL(cfg.endpoint).hostname, authorizer: cfg.authorizer, budgetBytes: cfg.budgetLimit.bytes, budgetTransactions: cfg.budgetLimit.transactions });
+  }
+} catch (error) {
+  console.error(`Bulletin attachments are misconfigured: ${String(error?.message ?? error)}`);
+  process.exit(2);
+}
+
 // ---------- chain clients ----------
 // Keep handles on BOTH providers so /health can read real socket state: the
 // statement-store socket carries polling/submits, the papi socket carries
@@ -706,6 +815,22 @@ const resolveIdentifierKey = async (peerHex) => {
   if (value) { identifierKeyCache.set(key, value); trimMap(identifierKeyCache, IDENTIFIER_CACHE_CAP); }
   return value;
 };
+// A chat request whose sender has no identifier key yet (a fresh signup, its
+// registration not visible to this node yet) is held and the lookup retried
+// with backoff until BOT_IDENTIFIER_RETRY_MS (lib/identifier-wait.mjs).
+const identifierRetryMs = numberEnv("BOT_IDENTIFIER_RETRY_MS", DEFAULT_IDENTIFIER_RETRY_MS, { min: 1000, max: 86_400_000 });
+const identifierWait = createIdentifierWait({
+  lookup: resolveIdentifierKey,
+  maxMs: identifierRetryMs,
+  onFound: ({ sender, data, attempts, since }) => {
+    log("BOT_OPENER_IDENTIFIER_FOUND", { from: sender, attempts, waitedMs: Date.now() - since });
+    // Process the request again on the openers lane; the key is cached now.
+    // A full dispatcher leaves it to the next sweep.
+    const task = statementDispatcher.run("openers", () => dispatchStatement({ data }, null, { kind: "opener" }));
+    task?.catch((error) => log("BOT_DISPATCH_FAILED", { error: String(error?.message ?? error) }));
+  },
+  onExpired: ({ sender, attempts }) => log("BOT_OPENER_NO_IDENTIFIER", { from: sender, attempts, windowMs: identifierRetryMs }),
+});
 
 // ---------- statement priority (monotonic, timestamp-based) ----------
 const PRIORITY_OFFSET = 1_763_164_800n;
@@ -943,6 +1068,17 @@ const disarmThinking = (peerHex) => {
   // takeLivePlaceholder instead.
   if (!livePlaceholders.has(k)) disposeProgressTracker(k);
 };
+// Spec 0005 (revision 2026-09-23): a client that knows the bot (botInfo, spec
+// 0008) shows its own local "working" state from its send until the reply,
+// with no wire signal; with typing on, the typing indicator does the same. The
+// placeholder then appears only for a turn longer than
+// TYPING_PLACEHOLDER_AFTER_MS, and its first frame is the progress status, not
+// the "thinking" text. With neither, it follows BOT_THINKING_AFTER_MS.
+// Per peer since spec 0013: only a peer that listed botInfo or typing gets them.
+const clientShowsWorking = (peerHex = null) => (peerHex == null
+  ? extensionOn("botinfo") || extensionOn("typing")
+  : peerGets(peerHex, "botinfo") || peerGets(peerHex, "typing"));
+const placeholderAfterMs = (peerHex = null) => (clientShowsWorking(peerHex) ? Math.max(thinkingAfterMs, TYPING_PLACEHOLDER_AFTER_MS) : thinkingAfterMs);
 const armThinking = (peerHex) => {
   const k = norm(peerHex);
   if (!thinkingText || !(thinkingAfterMs > 0) || thinkingTimers.has(k)) return;
@@ -956,7 +1092,7 @@ const armThinking = (peerHex) => {
     // The placeholder is a LIVE message: it is edited through progress frames
     // and finally collapses to a short status receipt for the turn.
     livePlaceholders.set(k, (async () => {
-      const handle = await liveReplies.begin(k, thinkingText);
+      const handle = await liveReplies.begin(k, clientShowsWorking(k) ? progressTrackerFor(k).render() : thinkingText);
       // Already counting since turn start; attaching lets any pre-placeholder
       // work show up in the first visible frame.
       const tracker = progressTrackerFor(k);
@@ -982,7 +1118,7 @@ const armThinking = (peerHex) => {
       log("BOT_THINKING_FAILED", { error: String(e?.message ?? e) });
       return null;
     }));
-  }, thinkingAfterMs));
+  }, placeholderAfterMs(k)));
 };
 
 // ---------- outbound lanes (one statement per peer channel slot) ----------
@@ -1019,6 +1155,233 @@ const outbound = createOutboundLanes({
   log,
 });
 
+// ---------- protocol extensions (RFC-0003, specs 0005, 0006, 0008, 0013) ----------
+// Receiving every extension kind is always on. SENDING needs two things: the
+// extension is enabled here, and (spec 0013, owner ruling 2026-09-24) every
+// known device of the peer listed the kind in its `capabilities`. A peer that
+// never sent one is a baseline client (the phone apps): base-spec content only.
+// BOT_PROTOCOL_EXTENSIONS: unset = all but typing (deleted, buttons, seen, botinfo, txref, groups),
+// "none" = none, which also makes the bot itself a baseline client: it sends
+// no capabilities (the desktop e2e uses that to act as a phone), or a comma
+// list (only a list can add typing). See docs/explanation/protocol.md.
+const protocolExtensions = parseProtocolExtensions(env.BOT_PROTOCOL_EXTENSIONS);
+const extensionOn = (name) => protocolExtensions.enabled.has(name);
+if (protocolExtensions.unknown.length) log("BOT_PROTOCOL_EXTENSIONS_UNKNOWN", { names: protocolExtensions.unknown });
+log("BOT_PROTOCOL_EXTENSIONS", { enabled: [...protocolExtensions.enabled] });
+// Spec 0013: the bot's own set, sent once per chat (with the accept, or the
+// first message to a peer) and again when it changes; null = send none.
+const ownCaps = ownCapabilities({
+  extensions: protocolExtensions.enabled,
+  hopReceive: hopAllowedNodes.length > 0 || hopAllowInsecure,
+  bulletin: Boolean(bulletin),
+});
+const ownCapsKey = capabilitiesKey(ownCaps);
+if (ownCaps) log("BOT_CAPABILITIES", { kinds: ownCaps.kinds.length, fileVariants: ownCaps.fileVariants, hopDialects: ownCaps.hopDialects, features: ownCaps.features });
+const peerCaps = createPeerCapabilities();
+const capsSent = createCapabilitiesSent();
+// A peer's roster: the statement accounts of its known devices, or none (the
+// identity account stands in until a device is known).
+const rosterOf = (peerHex) => (sessions.get(norm(peerHex))?.session.peerDevices ?? []).map((d) => norm(bytesToHex(d.statementAccountId)));
+const effectiveFor = (peerHex) => peerCaps.effective(norm(peerHex), rosterOf(peerHex));
+// The extension is on here AND every device of the peer listed its kind.
+const peerGets = (peerHex, extension) => extensionOn(extension) && effectiveFor(peerHex).kinds.has(EXTENSION_KINDS[extension]);
+// Queue our set for the peer when it has not received this one. The caller
+// enqueues its real message in the same tick, so the set rides that
+// statement: zero extra submissions. Marked before the send, so two
+// concurrent replies never both carry it; a failed send reverts.
+const catchUpCapabilities = (peerHex, { forceIdentity = false } = {}) => {
+  const k = norm(peerHex);
+  if (!ownCaps || !capsSent.needs(k, ownCapsKey)) return;
+  const previous = capsSent.mark(k, ownCapsKey);
+  outbound.enqueue(k, encodeOpaqueCapabilitiesMessage({ timestamp: stamp(k), ...ownCaps }), { forceIdentity }).submitted.then(() => {
+    log("BOT_SENT_CAPABILITIES", { to: k });
+    persist();
+  }, (error) => {
+    capsSent.revert(k, ownCapsKey, previous);
+    log("BOT_CAPABILITIES_SEND_FAILED", { to: k, error: String(error?.message ?? error) });
+  });
+};
+// Which peers sent an extension kind: logged once per peer, gates nothing.
+const extensionObserver = createExtensionObserver();
+const observeExtension = (peerHex, kind) => {
+  if (extensionObserver.observe(norm(peerHex), kind)) log("BOT_PROTOCOL_EXTENSION_OBSERVED", { peer: norm(peerHex), kind });
+};
+// Only receive-side debug events use this: a composing peer sends a typing
+// every few seconds, too noisy for the default log.
+const logDebug = env.BOT_LOG_LEVEL === "debug" ? (event, extra = {}) => log(event, { level: "debug", ...extra }) : () => {};
+
+// ---------- spec 0005 typing and seen (sender side) ----------
+// Ephemeral: straight into the outbound lane, never journaled as an answer
+// (see lib/typing-seen.mjs). Typing is off unless the operator lists it. A
+// pending seen rides the next real message (submitMessage calls
+// replyGoingOut just before its enqueue), so a reply costs one submission,
+// however long the brain turn takes: handleInbound and a running turn hold it.
+const typingAndSeen = createTypingAndSeen({
+  typing: (peerHex) => peerGets(peerHex, "typing"),
+  seen: (peerHex) => peerGets(peerHex, "seen"),
+  enqueue: (peerHex, opaque, options) => outbound.enqueue(norm(peerHex), opaque, options),
+  encodeTyping: encodeOpaqueTypingMessage,
+  encodeSeen: encodeOpaqueSeenMessage,
+  makeId: makeAppUuid,
+  stamp,
+  maxTurnMs: liveTtlMs,
+  log,
+});
+
+// ---------- RFC-0003 message deletion ----------
+// Receiving a deletion is always on; sending one needs the `deleted` extension.
+const deletions = createDeletionLedger();
+const retractOwn = createMessageDeleter({
+  outbound,
+  enabled: (peerHex) => peerGets(peerHex, "deleted"),
+  encode: encodeOpaqueDeletedMessage,
+  makeId: makeAppUuid,
+  stamp,
+  log,
+});
+// Retract one of the bot's own messages. A journaled owed answer holding it
+// is trimmed first, so a restart cannot re-send what the bot retracted.
+const deleteMessage = async (peerHex, messageId) => {
+  const k = norm(peerHex);
+  if (sessions.get(k) == null) throw new Error("no active session for peer");
+  for (const owed of owedReplies.values()) {
+    if (norm(owed.peerHex) !== k || !owed.answer?.some((a) => a.messageId === messageId)) continue;
+    owed.answer = owed.answer.filter((a) => a.messageId !== messageId);
+    persist();
+  }
+  return retractOwn(k, messageId);
+};
+
+// ---------- spec 0006 buttons ----------
+// A brain puts a buttons block in its reply (lib/buttons-block.mjs,
+// extractButtonsBlock: lenient fence tag, shape and place). A
+// peer with the extension gets ONE kind-242 message; any other peer gets the
+// spec's fallback (the text, then the labels as a numbered list). Kind 242
+// goes out whenever the `buttons` extension is on (the default).
+// sentButtons remembers the bot's own buttons messages, so a buttonPress is
+// accepted only for one of them, from the peer it went to.
+const sentButtons = createSentButtons();
+// Spec 0013 fallback for buttons: the menu as numbered text. The last menu
+// sent to each DM peer is kept (in memory), so a reply of its number or its
+// label reaches the brain as the press would have ("[button] <label>").
+const fallbackMenus = new Map(); // peerHex -> [{ label, action }]
+const buttonsFallback = (peerHex, text, rows) => {
+  const k = norm(peerHex);
+  if (sessions.has(k)) {
+    fallbackMenus.delete(k);
+    fallbackMenus.set(k, rows.flat());
+    trimMap(fallbackMenus, SEEN_CAP);
+  }
+  return buttonsFallbackText(text, rows);
+};
+// A peer's text that picks an item of the last fallback menu: its press text, or null.
+const fallbackPress = (peerHex, text) => {
+  const k = norm(peerHex);
+  const menu = fallbackMenus.get(k);
+  const answer = String(text ?? "").trim();
+  if (!menu || !answer) return null;
+  const n = /^\d{1,2}$/.test(answer) ? Number(answer) : 0;
+  const button = n >= 1 ? menu[n - 1] : menu.find((b) => b.label.toLowerCase() === answer.toLowerCase());
+  if (!button) return null;
+  fallbackMenus.delete(k);
+  return buttonPressText(button.label, button.action?.callback ?? null);
+};
+// DM buttons: kind 242 needs the peer to list it; `tx` actions also need
+// feature bit 1 (the client runs transaction intents), else they are left
+// out (the text names the amount and the recipient). A group key has no
+// device list: v1/v2 group rules apply there.
+const gateButtons = (peerHex, text, buttons) => {
+  const k = norm(peerHex);
+  if (!sessions.has(k)) return { text, buttons };
+  const eff = effectiveFor(k);
+  if (!extensionOn("buttons") || !eff.kinds.has(EXTENSION_KINDS.buttons)) {
+    log("BOT_BUTTONS_FALLBACK", { to: k, buttons: buttons.rows.flat().length, reason: extensionOn("buttons") ? "peer did not list buttons" : "buttons extension off" });
+    return { text: buttonsFallback(k, text, buttons.rows), buttons: null };
+  }
+  if (eff.features & CAPABILITY_FEATURES.txIntents) return { text, buttons };
+  const rows = buttons.rows.map((row) => row.filter((b) => !b.action?.tx)).filter((row) => row.length > 0);
+  if (rows.flat().length === buttons.rows.flat().length) return { text, buttons };
+  log("BOT_BUTTONS_TX_DROPPED", { to: k, dropped: buttons.rows.flat().length - rows.flat().length });
+  return { text, buttons: rows.length ? { ...buttons, rows } : null };
+};
+const prepareReply = (peerHex, text, { allowButtons = true } = {}) => {
+  const parsed = extractButtonsBlock(text);
+  if (!parsed) return { text, buttons: null };
+  if (parsed.invalid.length > 0) log("BOT_BUTTONS_INVALID", { to: peerHex, reason: parsed.invalid.join("; ") });
+  if (!parsed.rows) return { text: parsed.text, buttons: null };
+  if (parsed.shortened > 0) log("BOT_BUTTONS_SHORTENED", { to: peerHex, count: parsed.shortened });
+  if (allowButtons && extensionOn("buttons")) {
+    return gateButtons(peerHex, parsed.text, { rows: parsed.rows, oneShot: parsed.oneShot });
+  }
+  log("BOT_BUTTONS_FALLBACK", { to: peerHex, buttons: parsed.rows.flat().length });
+  return { text: buttonsFallback(peerHex, parsed.text, parsed.rows), buttons: null };
+};
+
+// ---------- spec 0008 bot info ----------
+// The bot's own document comes from the operator-owned botinfo.json in the
+// workspace (lib/bot-info.mjs), re-read for each send so an edit applies to
+// the next accept or /start. It goes out on request accept, on /start, and
+// (catch-up) with the next reply to a peer that has not received the current
+// version. A peer's botInfo (another bot) is stored per peer and never answered.
+const botInfoDefaults = defaultBotInfo({ name: username, brain });
+const peerBotInfo = createPeerBotInfo();
+// The version of our botInfo last sent to each peer (`bs` in session state).
+const botInfoSent = createBotInfoSent();
+// null when the extension is off or the file is invalid (logged, not sent).
+const currentBotInfo = () => {
+  if (!extensionOn("botinfo")) return null;
+  try {
+    const info = loadBotInfo({ dir: aiWorkspace, defaults: botInfoDefaults });
+    if (info.changed) log("BOT_BOTINFO_VERSION", { version: info.version, ...(info.stateError ? { stateError: info.stateError } : {}) });
+    return info;
+  } catch (error) {
+    log("BOT_BOTINFO_INVALID", { error: String(error?.message ?? error) });
+    return null;
+  }
+};
+// Spec 0008 v3: a meter bot's hint carries the user's pending debit (what
+// the client subtracts from the chain balance); `pending` overrides it.
+const encodeBotInfo = (peerHex, info, pending = meter?.pendingHint(norm(peerHex)) ?? null) => encodeOpaqueBotInfoMessage({
+  timestamp: stamp(peerHex),
+  kind: info.kind,
+  name: info.name,
+  description: info.description,
+  greeting: info.greeting,
+  commands: info.commands,
+  version: info.version,
+  balance: info.balance ? { ...info.balance, pending } : null,
+});
+// Spec 0008 catch-up: called in the same tick as a reply's enqueue, so the
+// botInfo rides the reply's statement, ahead of it. Marked before the send,
+// so two concurrent replies never both carry it; a failed send reverts.
+// Spec 0008 v3: with `pending` (a metered reply or a charge's reference) a
+// hint-carrying botInfo goes out even at the same version, with that pending.
+const catchUpBotInfo = (peerHex, pending = null) => {
+  const k = norm(peerHex);
+  // Spec 0013: our set first, in the same statement as the reply.
+  catchUpCapabilities(k);
+  // Only to a peer whose every device listed botInfo; a baseline peer gets
+  // the greeting as text only.
+  if (!peerGets(k, "botinfo")) return;
+  const info = currentBotInfo();
+  const withPending = pending != null && info?.balance != null;
+  if (!info || (!withPending && !botInfoSent.needs(k, info.version))) return;
+  const previous = botInfoSent.mark(k, info.version);
+  outbound.enqueue(k, withPending ? encodeBotInfo(k, info, pending) : encodeBotInfo(k, info)).submitted.then(() => {
+    log("BOT_SENT_BOTINFO", { to: peerHex, version: info.version, on: withPending ? "pending" : "catch-up", ...(withPending ? { pending: String(pending) } : {}) });
+    persist();
+  }, (error) => {
+    botInfoSent.revert(k, info.version, previous);
+    log("BOT_BOTINFO_SEND_FAILED", { to: peerHex, error: String(error?.message ?? error) });
+  });
+};
+const START_RE = /^\s*\/start\s*$/i;
+{
+  // Surface an invalid botinfo.json at startup, not at the first chat.
+  const info = currentBotInfo();
+  if (info) log("BOT_BOTINFO", { kind: info.kind, version: info.version, commands: info.commands.length, ...(info.balance ? { balance: `${info.balance.contract}.${info.balance.selector}` } : {}) });
+}
+
 // ---------- send a reply to a peer ----------
 // Returns the outgoing envelope messageId (an app UUID) so callers — notably
 // POST /send — hand the brain an id it can later edit or that the peer can
@@ -1028,20 +1391,41 @@ const outbound = createOutboundLanes({
 // slot (live-reply fallback). Sent during an owed turn, the message is that
 // inbound's answer and is journaled before the lane takes it (see
 // journalAnswer); `ephemeral` opts a placeholder/progress frame out.
-const submitMessage = async (peerHex, { text, replyTo = null, editOf = null, supersedes = [], ephemeral = false }) => {
+const submitMessage = async (peerHex, { text, replyTo = null, editOf = null, supersedes = [], ephemeral = false, buttons = null }) => {
   const k = norm(peerHex);
   if (sessions.get(k) == null) throw new Error("no active session for peer");
+  if (buttons) ({ text, buttons } = gateButtons(k, text, buttons));
   const messageId = makeAppUuid();
   const timestamp = stamp(k);
-  const opaque = replyTo
-    ? encodeOpaqueReplyMessage({ messageId, timestamp, replyToMessageId: replyTo, text })
-    : editOf
-      ? encodeOpaqueEditedMessage({ messageId, timestamp, targetMessageId: editOf, text })
-      : encodeOpaqueTextMessage({ messageId, timestamp, text });
+  const opaque = buttons
+    ? encodeOpaqueButtonsMessage({ messageId, timestamp, text, rows: buttons.rows, oneShot: buttons.oneShot })
+    : replyTo
+      ? encodeOpaqueReplyMessage({ messageId, timestamp, replyToMessageId: replyTo, text })
+      : editOf
+        ? encodeOpaqueEditedMessage({ messageId, timestamp, targetMessageId: editOf, text })
+        : encodeOpaqueTextMessage({ messageId, timestamp, text });
+  // Recorded before the journal write, so the persisted state that holds
+  // this answer also holds the record a later press is checked against.
+  if (buttons) sentButtons.record(k, messageId, buttons.rows);
   if (!ephemeral) await journalAnswer(k, { messageId, opaque, supersedes });
-  const { submitted, delivered } = outbound.enqueue(k, opaque, { messageId, supersedes });
+  // Spec 0005: a pending seen joins this message's statement; a real message
+  // ends the turn's typing and drops any typing the peer has not fetched yet
+  // from the slot. Not journaled: after a restart those entries are gone anyway.
+  const typingIds = ephemeral ? [] : typingAndSeen.replyGoingOut(k);
+  // Spec 0008: an edit follows a message that already carried the catch-up.
+  // v3: the first real message of a metered turn (an edit too: the final
+  // answer of a live placeholder) carries the pending debit with this reply.
+  const meteredPending = !ephemeral && meteredReplyDue.delete(k) ? meter?.pendingHint(k, 1) ?? null : null;
+  if (!editOf || meteredPending != null) catchUpBotInfo(k, meteredPending);
+  const { submitted, delivered } = outbound.enqueue(k, opaque, { messageId, supersedes: [...supersedes, ...typingIds] });
   await submitted;
-  log("BOT_SENT_TEXT", { to: peerHex, chars: text.length, ...(replyTo ? { replyTo } : {}), ...(editOf ? { editOf } : {}) });
+  log(buttons ? "BOT_SENT_BUTTONS" : "BOT_SENT_TEXT", {
+    to: peerHex,
+    chars: text.length,
+    ...(buttons ? { messageId, buttons: buttons.rows.flat().length, oneShot: buttons.oneShot } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(editOf ? { editOf } : {}),
+  });
   return { messageId, delivered };
 };
 const sendMessage = async (peerHex, opts) => {
@@ -1050,19 +1434,639 @@ const sendMessage = async (peerHex, opts) => {
 };
 const sendText = (peerHex, text) => sendMessage(peerHex, { text });
 
-// HOP accepts the dedicated Bulletin allowance signer, not the bot's chat
-// wallet. The uploaded ticket is only embedded into the encrypted RichText
-// envelope; it is never logged or written to the durable vault.
-const sendAttachment = async (peerHex, { filePath, mime, size, text = null }) => {
+// ---------- spec 0009 fan-out groups ----------
+// The bot is one member of a group room (lib/groups.mjs holds the rules). It
+// learns a group from the admin's groupInfo, answers a member's
+// groupMessage with one brain turn under a per-group session key, and fans
+// the answer out as groupMessage copies (one envelope id) over the pairwise
+// sessions. A member without a session gets a chat request first; its text
+// is the fallback form of the bot's botInfo.
+// Open a chat request to `peerHex` (the bot is the initiator). The session is
+// built first, so messages enqueued after this ride it once the peer accepts.
+const openChatRequest = async (peerHex, text) => {
+  const identifierKeyHex = await resolveIdentifierKey(peerHex);
+  if (!identifierKeyHex) throw new Error("peer has no identifier key");
+  const peerAccount = hexToBytes(peerHex);
+  const session = buildSession(peerHex, identifierKeyHex);
+  addSessionWatch(peerHex);
+  ingress?.resubscribe();
+  const { payload } = encodeNativeChatRequestV2({
+    walletPair: wallet,
+    botAccountId: peerAccount,           // the codec's "bot" is simply the recipient
+    botIdentifierKey: hexToBytes(identifierKeyHex),
+    ownX25519PrivateKey: identityPrivateKey,
+    ownDeviceX25519PublicKey: deviceKeypair.publicKey,
+    text,
+  });
+  const today = chatRequestDayFromUnixSeconds(Math.floor(Date.now() / 1000));
+  const topics = [chatRequestAllPeerStatementsTopic(peerAccount)];
+  if (today != null) topics.push(chatRequestPaginationTopic(peerAccount, today));
+  await submitBounded({
+    walletPair: wallet,
+    channel: session.identitySession.outgoingRequestChannel,
+    topics,
+    scaleEncodedPayload: payload,
+    expiryFactory,
+  });
+};
+const botInfoOpenerText = () => {
+  const info = currentBotInfo() ?? botInfoDefaults;
+  return [info.name, info.description].filter(Boolean).join(" — ");
+};
+const groupRequests = new Map(); // peerHex -> in-flight request, one per member
+const ensureGroupSession = async (peerHex) => {
   const k = norm(peerHex);
-  if (sessions.get(k) == null) throw new Error("no active session for peer");
-  if (!hopUploadNode) {
-    throw new Error("file delivery is not configured; the operator must set BOT_HOP_UPLOAD_NODE and provision the bot's Bulletin allowance");
+  if (sessions.has(k)) return;
+  let pending = groupRequests.get(k);
+  if (!pending) {
+    pending = openChatRequest(k, botInfoOpenerText()).then(
+      () => { persist(); log("BOT_GROUP_REQUEST_OPENED", { to: k }); },
+      (error) => { sessions.delete(k); throw error; },
+    ).finally(() => groupRequests.delete(k));
+    groupRequests.set(k, pending);
   }
-  const stat = fs.lstatSync(filePath);
-  if (!stat.isFile() || stat.size !== size) throw new Error("saved file changed before delivery");
+  await pending;
+};
+// The last group typing sent to each member: the next typing or message
+// supersedes it, so a member that never fetches cannot fill its lane with
+// typing and block the answer (as lib/typing-seen.mjs does in 1:1 chats).
+const groupTypingIds = new Map(); // peerHex -> envelope id
+const groups = createGroups({
+  selfHex: accountIdHex,
+  deliver: async (peerHex, opaque, { messageId, ephemeral }) => {
+    const k = norm(peerHex);
+    // Typing never opens a chat.
+    if (ephemeral && !sessions.has(k)) return;
+    await ensureGroupSession(k);
+    const previous = groupTypingIds.get(k);
+    if (ephemeral) {
+      groupTypingIds.set(k, messageId);
+      trimMap(groupTypingIds, SEEN_CAP);
+    } else groupTypingIds.delete(k);
+    await outbound.enqueue(k, opaque, { messageId, supersedes: previous ? [previous] : [] }).submitted;
+  },
+  makeId: makeAppUuid,
+  log,
+});
+// An allowlisted bot also serves the members of a group whose admin it
+// allows, for group kinds only.
+const groupAdmitted = (peerHex) => extensionOn("groups") && !isAllowed(peerHex)
+  && (groups.admits(norm(peerHex), isAllowed) || groupsV2.admits(norm(peerHex), isAllowed));
+
+// ---------- spec 0011 private groups v2 ----------
+// The bot is a member of a group whose epoch key reached it in a `welcome`
+// (kind 249) over the DM session; lib/groups-v2.mjs holds every rule. The
+// wire here: group statements go straight to the store on the group topic
+// (they are not session messages, so no outbound lane: each member owns one
+// carrier slot per group and replaces it), with the base spec's Expiry at
+// now + 14 days; kind-249 controls ride the peer's outbound lane.
+const groupExpiry = groupExpiryFactory();
+const sendGroupControl = async (peerHex, control) => {
+  const k = norm(peerHex);
+  await ensureGroupSession(k);
+  const messageId = makeAppUuid();
+  await outbound.enqueue(k, encodeOpaqueGroupControlMessage({ messageId, timestamp: stamp(k), control }), { messageId }).submitted;
+};
+const groupsV2 = createGroupsV2({
+  selfHex: accountIdHex,
+  isAllowed: (peerHex) => isAllowed(peerHex),
+  // K(bot, peer): the raw X25519 agreement of the two identity chat keys.
+  pairwiseKey: async (peerHex) => {
+    const key = await resolveIdentifierKey(peerHex);
+    return key ? pairwiseSecret(identityPrivateKey, hexToBytes(key)) : null;
+  },
+  submit: ({ topic, channel, data }) => submitBounded({
+    walletPair: wallet, channel, topics: [topic], scaleEncodedPayload: scaleEncodeBytes(data), expiryFactory: groupExpiry,
+  }),
+  sendControl: sendGroupControl,
+  // 0011 ruling 8: the same botInfo the bot sends in DMs rides its first
+  // group statement. A group has no single payer, so no pending debit.
+  botInfo: () => {
+    const info = currentBotInfo();
+    return info ? { version: info.version, opaque: encodeOpaqueBotInfoMessage({
+      timestamp: Date.now(), kind: info.kind, name: info.name, description: info.description, greeting: info.greeting,
+      commands: info.commands, version: info.version, balance: info.balance ? { ...info.balance, pending: null } : null,
+    }) } : null;
+  },
+  log,
+});
+// 0011 rulings 6 and 7: a bot admin driven over DM (lib/group-admin.mjs):
+// /remove, /pin, /unpin, /slowmode, /promote, /invite, /revoke-invite, and
+// policy-1 join requests forwarded to the owner with Approve / Reject.
+const groupAdmin = createGroupAdmin({
+  groupsV2,
+  selfHex: accountIdHex,
+  accountOf: async (name) => directory.usernameOwner(name),
+  usernameOf: async (peerHex) => (await directory.consumerOf(peerHex))?.username ?? null,
+  // A one-shot spec 0006 buttons message over DM (a chat request first when
+  // the owner never talked to the bot). The press comes back to groupAdmin.
+  sendButtons: async (peerHex, text, rows) => {
+    await ensureGroupSession(peerHex);
+    return (await submitMessage(peerHex, { text, buttons: { rows, oneShot: true }, ephemeral: true })).messageId;
+  },
+  log,
+});
+const isAdminCommandText = (m) => extensionOn("groups") && (m.kind === "text" || m.kind === "richText") && isGroupAdminCommand(m.text);
+// The session key a group turn runs under: v1 and v2 share the scheme.
+const groupV2ByKey = (groupIdOrKey) => {
+  const key = String(groupIdOrKey ?? "").toLowerCase();
+  return groupsV2.list().find((g) => g.groupId === groupIdOrKey || groupSessionKey(g.groupId) === key) ?? null;
+};
+const groupContextFor = (groupIdOrKey) => {
+  const v2 = groupV2ByKey(groupIdOrKey);
+  return v2 ? groupsV2.contextFor(v2.groupId) : groups.contextFor(groupIdOrKey);
+};
+// Outgoing v2 messages merge per group: a send the group refuses for now
+// (one statement per second; slow mode for a role-0 bot) waits and goes
+// out with whatever else queued meanwhile, as ONE statement.
+const v2Outbox = new Map(); // groupId -> { opaques, waiters, timer }
+const flushGroupV2 = async (groupId) => {
+  const box = v2Outbox.get(groupId);
+  if (!box) return;
+  box.timer = null;
+  let opaques = box.opaques.splice(0);
+  let waiters = box.waiters.splice(0);
+  try {
+    let result = await groupsV2.send(groupId, opaques);
+    // Several parts that do not fit one 4 KB carrier: the first half now,
+    // the rest in the next statement.
+    if (!result.ok && result.reason === "too-large" && opaques.length > 1) {
+      const half = Math.ceil(opaques.length / 2);
+      box.opaques.unshift(...opaques.slice(half));
+      box.waiters.unshift(...waiters);
+      waiters = [];
+      opaques = opaques.slice(0, half);
+      result = await groupsV2.send(groupId, opaques);
+      if (!box.timer) box.timer = setTimeout(() => flushGroupV2(groupId), 1000);
+    }
+    if (!result.ok && result.retryInMs != null) {
+      box.opaques.unshift(...opaques);
+      box.waiters.unshift(...waiters);
+      log("BOT_GROUP2_SEND_WAIT", { group: groupId, reason: result.reason, retryInMs: result.retryInMs });
+      if (!box.timer) box.timer = setTimeout(() => flushGroupV2(groupId), result.retryInMs);
+      return;
+    }
+    if (!result.ok) throw new Error(`group send refused: ${result.reason}`);
+    persist();
+    for (const w of waiters) w.resolve(result);
+  } catch (error) {
+    log("BOT_GROUP2_SEND_FAILED", { group: groupId, error: String(error?.message ?? error) });
+    for (const w of waiters) w.reject(error);
+  }
+};
+const sendToGroupV2 = (groupId, opaques) => new Promise((resolve, reject) => {
+  let box = v2Outbox.get(groupId);
+  if (!box) { box = { opaques: [], waiters: [], timer: null }; v2Outbox.set(groupId, box); }
+  box.opaques.push(...opaques);
+  box.waiters.push({ resolve, reject });
+  if (!box.timer) box.timer = setTimeout(() => flushGroupV2(groupId), 0);
+});
+// A carrier holds 4096 bytes of plaintext; parts stay well under it.
+const GROUP_V2_PART_BYTES = 3000;
+const deliverToGroupV2 = async (groupId, reply) => {
+  const key = groupSessionKey(groupId);
+  const { text, buttons } = prepareReply(key, reply);
+  const parts = splitMessageText(text, Math.min(replyChunkBytes, GROUP_V2_PART_BYTES));
+  const opaques = parts.map((part, i) => {
+    const withButtons = buttons && i === parts.length - 1;
+    const messageId = makeAppUuid();
+    const timestamp = Date.now() + i; // one statement, in order
+    if (withButtons) sentButtons.record(key, messageId, buttons.rows);
+    return {
+      messageId,
+      opaque: withButtons
+        ? encodeOpaqueButtonsMessage({ messageId, timestamp, text: part, rows: buttons.rows, oneShot: buttons.oneShot })
+        : encodeOpaqueTextMessage({ messageId, timestamp, text: part }),
+    };
+  });
+  await sendToGroupV2(groupId, opaques.map((o) => o.opaque));
+  return opaques[0]?.messageId ?? null;
+};
+// A statement on a group topic (subscription or sweep).
+const handleGroupStatement = async (st) => {
+  if (!extensionOn("groups")) return;
+  const data = typeof st.data === "string" ? hexToBytes(st.data) : st.data;
+  const topic = (st.topics ?? []).map(topicHex).find((t) => groupsV2.hasTopic(t));
+  if (!topic) return;
+  const res = await groupsV2.receive({
+    topicHex: topic,
+    channelHex: st.channel == null ? "" : topicHex(st.channel),
+    signerHex: st.proof?.value?.signer == null ? "" : topicHex(st.proof.value.signer),
+    data,
+  });
+  await actOnGroupResults([res, ...(res.drained ?? [])]);
+};
+const actOnGroupResults = async (results) => {
+  let changed = false;
+  for (const r of results) {
+    if (r.outcome === "own" || r.outcome === "unknown-topic") continue;
+    const quiet = r.outcome === "held" || r.outcome === "duplicate" || r.outcome === "stale";
+    (quiet ? logDebug : log)("BOT_GROUP2_STATEMENT", { group: r.groupId, epoch: r.epoch, outcome: r.outcome, ...(r.from ? { from: r.from, messages: r.messages?.length ?? 0 } : {}), ...(r.error ? { error: r.error } : {}) });
+    if (r.gap) log("BOT_GROUP2_GAP", { group: r.groupId, from: r.from });
+    if (r.outcome === "applied" || r.outcome === "rekeyed" || r.outcome === "fork" || r.outcome === "accepted") changed = true;
+    if (r.outcome !== "accepted") continue;
+    for (const f of r.messages) {
+      if (!f.answerable) continue;
+      // DAO chat (lib/dao.mjs): /propose and /proposals never reach the brain,
+      // and an echo brain stays quiet in the group (it would repeat every line).
+      if (dao) {
+        const c = f.message;
+        if ((c.kind === "text" || c.kind === "richText") && dao.isCommand(c.text)) {
+          const id = `g2:${r.groupId}:${f.from}:${c.messageId}`;
+          if (seenRequests.has(id)) continue;
+          seenRequests.add(id);
+          trimSet(seenRequests, SEEN_CAP);
+          log("BOT_GROUP2_RECEIVED", { group: r.groupId, from: f.from, messageId: c.messageId, kind: c.kind, dao: true });
+          // Chain calls take a few blocks: the ingress does not wait for them.
+          dao.command(r.groupId, f.from, c.text).catch(() => {}).finally(() => persist());
+          continue;
+        }
+        if (brain === "echo") continue;
+      }
+      const turn = groupTurnFrom(r.groupId, f.from, f.from.slice(0, 8), f.message);
+      if (!turn) continue;
+      const id = `g2:${r.groupId}:${f.from}:${f.message.messageId}`;
+      if (seenRequests.has(id)) continue;
+      if (!reserveAdmission(f.from)) { log("BOT_GROUP2_TURN_DROPPED", { group: r.groupId, from: f.from, reason: "busy" }); continue; }
+      if (!oweReply(id, f.from, turn, null)) { releaseBridgeReservation(); log("BOT_GROUP2_TURN_DROPPED", { group: r.groupId, from: f.from, reason: "owed-full" }); continue; }
+      seenRequests.add(id);
+      trimSet(seenRequests, SEEN_CAP);
+      await persistCritical();
+      log("BOT_GROUP2_RECEIVED", { group: r.groupId, from: f.from, messageId: f.message.messageId, kind: f.message.kind });
+      enqueueOwed(f.from, id, turn, null, { reservedBridge: usesBridgeQueue });
+    }
+  }
+  if (changed) { ingress?.resubscribe(); persist(); }
+};
+// Read the group topics now (after a welcome or a rekey), not at the next sweep.
+const fetchGroupTopics = async () => {
+  const topics = groupsV2.topics();
+  for (let i = 0; i < topics.length; i += TOPIC_BATCH) {
+    const statements = await queryTopics(topics.slice(i, i + TOPIC_BATCH));
+    for (const st of statements ?? []) {
+      const key = fp(typeof st.data === "string" ? hexToBytes(st.data) : st.data);
+      if (seenStatements.has(key)) continue;
+      await handleGroupStatement(st);
+      noteSeenStatement(key);
+    }
+  }
+};
+// One kind-249 control from `peerHex` over its DM session.
+const handleGroupControl = async (peerHex, m) => {
+  const from = norm(peerHex);
+  const [variant] = Object.keys(m.control);
+  const c = m.control[variant];
+  try {
+    if (variant === "welcome") {
+      const outcome = groupsV2.welcome(from, c);
+      log("BOT_GROUP2_WELCOME_RECEIVED", { from, group: c.groupId, epoch: c.epoch, outcome });
+      if (outcome === "welcomed" || outcome === "rekeyed") {
+        persist();
+        ingress?.resubscribe();
+        await fetchGroupTopics();
+      }
+    } else if (variant === "keyRequest") {
+      log("BOT_GROUP2_KEY_REQUEST", { from, group: c.groupId, haveEpoch: c.haveEpoch, outcome: await groupsV2.keyRequest(from, c) });
+    } else if (variant === "historyRequest") {
+      const pages = groupsV2.historyPages(from, c);
+      for (const page of pages) await sendGroupControl(from, page);
+      log("BOT_GROUP2_HISTORY_SENT", { from, group: c.groupId, pages: pages.length, items: pages.reduce((n, p) => n + p.history.items.length, 0) });
+    } else if (variant === "joinRequest") {
+      log("BOT_GROUP2_JOIN_REQUEST", { from, group: c.groupId, outcome: await groupAdmin.joinRequest(from, c) });
+      persist();
+    } else {
+      log("BOT_GROUP2_CONTROL_IGNORED", { from, group: c.groupId, variant });
+    }
+  } catch (error) {
+    log("BOT_GROUP2_CONTROL_FAILED", { from, group: c?.groupId, variant, error: String(error?.message ?? error) });
+  }
+};
+// Fan one inner content out. One timestamp for every copy, never below what
+// any member last sent (lib/peer-clock.mjs).
+const sendToGroup = async (groupId, inner, { kind, ephemeral = false, messageId } = {}) => {
+  const timestamp = groups.targets(groupId).reduce((max, peerHex) => {
+    const t = stamp(peerHex);
+    return t > max ? t : max;
+  }, BigInt(Date.now()));
+  const sent = await groups.send(groupId, inner, { ephemeral, timestamp, ...(messageId ? { messageId } : {}) });
+  if (sent.messageId) {
+    (ephemeral ? logDebug : log)("BOT_GROUP_SENT", { group: groupId, kind, messageId: sent.messageId, seq: sent.seq, to: sent.to, ...(sent.failed.length ? { failed: sent.failed } : {}) });
+  }
+  return sent;
+};
+// A brain answer to the group: chunked, with a trailing ```buttons block on
+// the last part (spec 0006), as in deliverToChat. Resolves the first id.
+const deliverToGroup = async (groupId, reply) => {
+  if (groupsV2.get(groupId)) return deliverToGroupV2(groupId, reply);
+  const key = groupSessionKey(groupId);
+  const { text, buttons } = prepareReply(key, reply);
+  const parts = splitMessageText(text, replyChunkBytes);
+  let firstId = null;
+  for (const [i, part] of parts.entries()) {
+    const withButtons = buttons && i === parts.length - 1;
+    const messageId = makeAppUuid();
+    // Inner ids and timestamps are dropped by the wrapper (the envelope's count).
+    const inner = withButtons
+      ? encodeOpaqueButtonsMessage({ messageId, timestamp: 0, text: part, rows: buttons.rows, oneShot: buttons.oneShot })
+      : encodeOpaqueTextMessage({ messageId, timestamp: 0, text: part });
+    if (withButtons) sentButtons.record(key, messageId, buttons.rows);
+    const sent = await sendToGroup(groupId, inner, { kind: withButtons ? "buttons" : "text", messageId });
+    firstId ??= sent.messageId;
+  }
+  return firstId;
+};
+// Typing fans out (spec 0009); seen does not. Refreshed while the turn runs.
+const groupTyping = new Map(); // groupId -> interval
+const sendGroupTyping = (groupId, kind) => {
+  const inner = encodeOpaqueTypingMessage({ messageId: "typing", timestamp: 0, until: Date.now() + TYPING_TTL_MS, kind });
+  sendToGroup(groupId, inner, { kind: "typing", ephemeral: true }).catch((e) => log("BOT_GROUP_TYPING_FAILED", { group: groupId, error: String(e?.message ?? e) }));
+};
+const beginGroupTurn = (groupId) => {
+  // 0011: typing is not sent in v2 groups.
+  if (!extensionOn("typing") || groupTyping.has(groupId) || groupsV2.get(groupId)) return () => {};
+  sendGroupTyping(groupId, TYPING_KINDS.working);
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (Date.now() - started > liveTtlMs) { clearInterval(timer); groupTyping.delete(groupId); return; }
+    sendGroupTyping(groupId, TYPING_KINDS.working);
+  }, TYPING_MIN_INTERVAL_MS);
+  timer.unref?.();
+  groupTyping.set(groupId, timer);
+  return () => {};
+};
+const endGroupTurn = (groupId) => {
+  const timer = groupTyping.get(groupId);
+  if (timer) { clearInterval(timer); groupTyping.delete(groupId); }
+};
+// On join: the bot's botInfo, wrapped, so every member learns its commands.
+const announceToGroup = (groupId) => {
+  const info = currentBotInfo();
+  if (!info) return;
+  const inner = encodeOpaqueBotInfoMessage({
+    messageId: "botinfo", timestamp: 0, kind: info.kind, name: info.name, description: info.description,
+    greeting: info.greeting, commands: info.commands, version: info.version, balance: info.balance ?? null,
+  });
+  sendToGroup(groupId, inner, { kind: "botInfo" }).catch((e) => log("BOT_GROUP_SEND_FAILED", { group: groupId, error: String(e?.message ?? e) }));
+};
+// One decoded group kind from `peerHex`. Returns the brain message for a
+// groupMessage that runs a turn, else null.
+const receiveGroupContent = (peerHex, m) => {
+  const from = norm(peerHex);
+  if (m.kind === "groupInfo") {
+    const outcome = groups.applyInfo(from, m);
+    const event = { joined: "BOT_GROUP_JOINED", updated: "BOT_GROUP_UPDATED", removed: "BOT_GROUP_REMOVED" }[outcome] ?? "BOT_GROUP_INFO_IGNORED";
+    log(event, { from, group: m.groupId, name: m.name, version: m.version, members: m.members.length, ...(event === "BOT_GROUP_INFO_IGNORED" ? { reason: outcome } : {}) });
+    if (outcome === "removed") endGroupTurn(m.groupId);
+    if (outcome === "joined") announceToGroup(m.groupId);
+    return null;
+  }
+  if (m.kind === "groupLeave") {
+    const outcome = groups.applyLeave(from, m.groupId);
+    log(outcome === "left" ? "BOT_GROUP_MEMBER_LEFT" : "BOT_GROUP_LEAVE_IGNORED", { from, group: m.groupId, ...(outcome !== "left" ? { reason: outcome } : {}) });
+    return null;
+  }
+  const accepted = groups.acceptMessage(from, m);
+  if (!accepted.ok) {
+    log("BOT_GROUP_MESSAGE_REJECTED", { from, group: m.groupId, messageId: m.messageId, reason: accepted.reason });
+    return null;
+  }
+  if (accepted.gap) log("BOT_GROUP_SEQ_GAP", { from, group: m.groupId, seq: m.seq });
+  const c = m.content;
+  if (c.kind === "typing" || c.kind === "seen") {
+    logDebug("BOT_GROUP_RECEIVED", { from, group: m.groupId, kind: c.kind });
+    return null;
+  }
+  log("BOT_GROUP_RECEIVED", { from, group: m.groupId, messageId: m.messageId, seq: m.seq, kind: c.kind });
+  return groupTurnFrom(m.groupId, from, accepted.sender.username || from.slice(0, 8), { ...c, messageId: m.messageId });
+};
+// The brain message for one group content (v1 unwrapped, or a v2 carrier
+// item), or null for contents that are never answered.
+const groupTurnFrom = (groupId, from, sender, c) => {
+  const base = { messageId: c.messageId, kind: "text", group: { id: groupId, sender } };
+  if (c.kind === "buttonPress") {
+    const label = sentButtons.label(groupSessionKey(groupId), c.targetMessageId, c.row, c.index);
+    if (label == null) {
+      log("BOT_BUTTON_PRESS_IGNORED", { from, group: groupId, messageId: c.targetMessageId, reason: "not a button this bot sent to this group" });
+      return null;
+    }
+    return { ...base, text: buttonPressText(label, c.payload) };
+  }
+  const inner = c.kind === "buttons" ? { ...c, kind: "text", text: buttonsFallbackText(c.text, c.rows) } : c;
+  const attachments = attachmentsOf(inner);
+  logAttachmentReceived(from, inner, { group: groupId });
+  const text = inner.kind === "attachment" ? inner.caption ?? "" : inner.text;
+  const isBrainKind = ["text", "richText", "reply", "edited", "attachment"].includes(inner.kind)
+    && typeof text === "string" && (text.length > 0 || attachments.length > 0);
+  // Reactions, deletions, botInfo, tx references: logged above, never answered.
+  if (!isBrainKind) return null;
+  return { ...base, text, ...(attachments.length ? { attachments } : {}) };
+};
+// A group turn: the brain sees "[group <name>] <sender>: <text>" under the
+// group's own session key, and every reply goes to the whole group.
+const handleGroupInbound = async (peerHex, msg, owedId, { reservedBridge = false } = {}) => {
+  const groupId = msg.group.id;
+  const v2 = groupsV2.get(groupId);
+  const group = v2 ? (v2.status === "member" ? { name: v2.state.name } : null) : groups.get(groupId);
+  if (!group || (!v2 && groups.targets(groupId).length === 0)) {
+    log("BOT_GROUP_TURN_SKIPPED", { from: norm(peerHex), group: groupId, reason: group ? "not sending to this group" : "unknown-group" });
+    if (reservedBridge) releaseBridgeReservation();
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
+    return;
+  }
+  await fetchAttachments(msg.attachments);
+  const text = `[group ${group.name}] ${msg.group.sender}: ${msg.text}`;
+  if (brain === "echo") {
+    await deliverToGroup(groupId, `Echo: ${synthesizeText(msg.text, msg.attachments)}`)
+      .catch((e) => log("BOT_REPLY_FAILED", { group: groupId, error: String(e?.message ?? e) }));
+    return;
+  }
+  if (agentRuntime) {
+    try {
+      return await agentRuntime.handleMessage(peerHex, {
+        ...msg,
+        text,
+        // Chat commands (/help, /model …) apply to the group's session.
+        commandText: msg.text,
+        sessionKey: groupSessionKey(groupId),
+        deliveryContext: { groupId },
+      });
+    } finally { endGroupTurn(groupId); }
+  }
+  // bridge: the harness answers with POST /send { group_id, text }.
+  try {
+    const hint = groupContextFor(groupId);
+    enqueueInbound({
+      chat_id: peerHex,
+      group_id: groupId,
+      group_name: group.name,
+      sender: msg.group.sender,
+      text: synthesizeText(text, msg.attachments),
+      message_id: msg.messageId,
+      owedId,
+      context: [bridgeOperatorContext, hint ? groupHint(hint) : ""].filter(Boolean).join("\n"),
+      ...(msg.attachments?.length ? { attachments: msg.attachments.map(publicAttachment) } : {}),
+    });
+  } finally {
+    if (reservedBridge) releaseBridgeReservation();
+  }
+};
+
+// ---------- spec 0007 transactions: references, meter, faucet ----------
+// The bot never signs for a user: a `tx` button goes out as an intent the
+// client dry-runs and signs. What the bot signs itself (a meter charge, a
+// faucet drip) is reported with a transactionReference (kind 245), sent when
+// the `txref` extension is on. A peer's references are stored per peer and
+// never answered; they are claims, never trusted for anything of value.
+const DEFAULT_ASSET_HUB_ENDPOINTS = ["wss://asset-hub-paseo-rpc.n.dwellir.com", "wss://sys.turboflakes.io/asset-hub-paseo"];
+const endpointList = (raw) => String(raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+const PEER_TX_REFS_CAP = 20;
+const peerTxRefs = new Map(); // peerHex -> the peer's last references, oldest first (in memory)
+// `pending` (the meter, spec 0008 v3): a botInfo with that pending rides the
+// reference's statement.
+const sendTransactionReference = async (peerHex, ref, { pending = null } = {}) => {
+  const k = norm(peerHex);
+  if (!peerGets(k, "txref")) {
+    // Spec 0013 fallback: base `send` (kind 2) is for a plain transfer the
+    // bot does not make; for its contract calls there is nothing to send.
+    log("BOT_TX_REFERENCE_SKIPPED", { to: k, reason: extensionOn("txref") ? "peer did not list transactionReference" : "txref extension off", hash: ref.hash });
+    return null;
+  }
+  if (sessions.get(k) == null) throw new Error("no active session for peer");
+  const messageId = makeAppUuid();
+  // A reference can be the whole answer (a /drip): a pending seen rides with it.
+  const supersedes = typingAndSeen.replyGoingOut(k);
+  const sent = outbound.enqueue(k, encodeOpaqueTransactionReferenceMessage({ messageId, timestamp: stamp(k), ...ref }), { messageId, supersedes }).submitted;
+  if (pending != null) catchUpBotInfo(k, pending);
+  await sent;
+  log("BOT_SENT_TX_REFERENCE", { to: k, messageId, status: ref.status, block: ref.block ?? null, hash: ref.hash, note: ref.note });
+  return messageId;
+};
+// A buttons message the bot builds itself (not a brain's fenced block);
+// submitMessage sends the spec 0006 fallback text to a peer without buttons.
+const sendOwnButtons = (peerHex, text, rows) => sendMessage(peerHex, { text, buttons: { rows, oneShot: false } });
+const txSend = { text: (peerHex, text) => sendText(peerHex, text), buttons: sendOwnButtons, reference: sendTransactionReference };
+const featureConfigError = (name, error) => {
+  console.error(`${name}: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(2);
+};
+
+// Meter (lib/meter.mjs): BOT_METER_CONTRACT + BOT_METER_CHAIN turn it on.
+let meter = null;
+// Peers whose metered turn has not sent its first real message yet (spec 0008 v3).
+const meteredReplyDue = new Set();
+const meterBatchReplies = numberEnv("BOT_METER_BATCH_REPLIES", METER_BATCH_REPLIES, { min: 1, max: 1000 });
+const meterBatchMs = numberEnv("BOT_METER_BATCH_MS", METER_BATCH_MS, { min: 1000, max: 86_400_000 });
+if (env.BOT_METER_CONTRACT || env.BOT_METER_CHAIN) {
+  if (!env.BOT_METER_CONTRACT || !env.BOT_METER_CHAIN) featureConfigError("BOT_METER_*", "set both BOT_METER_CONTRACT and BOT_METER_CHAIN");
+  if (usesBridgeQueue) featureConfigError("BOT_METER_*", "the meter needs a direct brain (echo, claude, codex, ...): a bridge harness answers outside the turn it would charge");
+  try {
+    meter = createMeter({
+      chain: createReviveChain({ endpoints: endpointList(env.BOT_METER_CHAIN) }),
+      contract: env.BOT_METER_CONTRACT.trim(),
+      operator: wallet,
+      price: parsePlancks(env.BOT_METER_PRICE, DEFAULT_METER_PRICE),
+      // One charge extrinsic per this many metered replies, or this long after
+      // the first pending one (efficiency.md), whichever comes first.
+      batchReplies: meterBatchReplies,
+      batchMs: meterBatchMs,
+      name: username || "this bot",
+      send: txSend,
+      log,
+      // The pending replies are session state (a crash must not lose them).
+      onChange: () => persist(),
+    });
+  } catch (error) { featureConfigError("BOT_METER_*", error); }
+  log("BOT_METER_ENABLED", { contract: env.BOT_METER_CONTRACT.trim(), chain: endpointList(env.BOT_METER_CHAIN)[0], pricePlancks: String(parsePlancks(env.BOT_METER_PRICE, DEFAULT_METER_PRICE)), batchReplies: meterBatchReplies, batchMs: meterBatchMs, operator: meter.userAddress(accountIdHex) });
+}
+
+// Faucet (lib/faucet.mjs): BOT_FAUCET_KEY (a dev-phrase derivation path) turns it on.
+let faucet = null;
+if (env.BOT_FAUCET_KEY) {
+  try {
+    const faucetPair = faucetPairFromPath(env.BOT_FAUCET_KEY);
+    const endpoints = endpointList(env.BOT_FAUCET_CHAIN);
+    faucet = createFaucet({
+      chain: createReviveChain({ endpoints: endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS }),
+      pair: faucetPair,
+      amount: parsePlancks(env.BOT_FAUCET_AMOUNT, DEFAULT_FAUCET_AMOUNT),
+      cooldownMs: Number(env.BOT_FAUCET_COOLDOWN_MS ?? 0) || 0,
+      send: txSend,
+      log,
+    });
+    log("BOT_FAUCET_ENABLED", { key: env.BOT_FAUCET_KEY.trim(), account: `0x${bytesToHex(faucetPair.publicKey)}`, amountPlancks: String(parsePlancks(env.BOT_FAUCET_AMOUNT, DEFAULT_FAUCET_AMOUNT)), chain: (endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS)[0] });
+  } catch (error) { featureConfigError("BOT_FAUCET_*", error); }
+}
+
+// Coin flip (lib/flip.mjs): BOT_FLIP_CONTRACT turns it on. Every message
+// is answered with the stake button (no brain turn); settlements seen at the
+// best block go to both players as references. The watcher starts with the
+// ingress (below), after the session state restored the known peers.
+let flip = null;
+if (env.BOT_FLIP_CONTRACT) {
+  try {
+    const endpoints = endpointList(env.BOT_FLIP_CHAIN);
+    flip = createFlip({
+      chain: createReviveChain({ endpoints: endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS }),
+      contract: env.BOT_FLIP_CONTRACT.trim(),
+      send: txSend,
+      usernameOf: async (peerHex) => (await directory.consumerOf(peerHex))?.username ?? null,
+      log,
+    });
+    log("BOT_FLIP_ENABLED", { contract: env.BOT_FLIP_CONTRACT.trim(), chain: (endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS)[0] });
+  } catch (error) { featureConfigError("BOT_FLIP_*", error); }
+}
+
+// DAO chat (lib/dao.mjs, M14): BOT_DAO_CONTRACT turns it on. In a v2 group
+// where the bot is an admin, /propose creates a proposal on the Dao contract
+// (the bot signs and pays: its wallet needs funds on the chain) and posts it
+// with vote buttons, pinned; Voted events become tally lines. The watcher
+// starts with the ingress (below).
+let dao = null;
+if (env.BOT_DAO_CONTRACT) {
+  try {
+    const endpoints = endpointList(env.BOT_DAO_CHAIN);
+    dao = createDao({
+      chain: createReviveChain({ endpoints: endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS }),
+      contract: env.BOT_DAO_CONTRACT.trim(),
+      pair: wallet,
+      selfHex: accountIdHex,
+      groupsV2,
+      sendGroup: (groupId, opaques) => sendToGroupV2(groupId, opaques),
+      accountOf: async (name) => directory.usernameOwner(name),
+      usernameOf: async (peerHex) => (await directory.consumerOf(peerHex))?.username ?? null,
+      votingSecs: numberEnv("BOT_DAO_VOTING_SECS", DEFAULT_DAO_VOTING_SECS, { min: 30, max: 30 * 86_400 }),
+      log,
+      onChange: () => persist(),
+    });
+    log("BOT_DAO_ENABLED", { contract: env.BOT_DAO_CONTRACT.trim(), chain: (endpoints.length ? endpoints : DEFAULT_ASSET_HUB_ENDPOINTS)[0] });
+  } catch (error) { featureConfigError("BOT_DAO_*", error); }
+}
+
+// Spec 0012 storage, spec 0014 wire: encrypt, store on Bulletin (ceil(size /
+// 2 MB) feeless transactions, Stored in a best block), then ONE RichText with
+// FileVariant 1 on the normal outbound lane: no extra statement. Kind 250 is
+// no longer sent (0014 Transition). The message carries the key; it is
+// journaled like any answer (0600 state file) and never logged.
+const sendBulletinFile = async (peerHex, { bytes, mime, name = null, media = null, caption = null }) => {
+  const k = norm(peerHex);
+  if (!bulletin) throw new Error("Bulletin attachments are not configured on this bot");
+  if (bytes.length < 1 || bytes.length > ATTACHMENT_LIMITS.size) throw new Error(`an attachment is 1 byte to ${ATTACHMENT_LIMITS.size} bytes`);
+  const dims = mime === "image/png" ? pngDimensions(bytes) : null;
+  const up = await bulletin.upload(bytes, { mime, name, media: media ?? (dims ? { kind: "image", ...dims } : { kind: "file" }) });
+  const messageId = makeAppUuid();
+  const opaque = encodeOpaqueRichTextMessage({ messageId, timestamp: stamp(k), text: caption, attachments: [{ kind: "bulletinFile", ...up.item }] });
+  const sent = await enqueueFileMessage(k, messageId, opaque);
+  log("BOT_ATTACHMENT_SENT", { to: k, messageId, rail: "bulletin", mime, bytes: bytes.length, transactions: up.transactions, ciphertextBytes: up.ciphertextBytes, uploadMs: up.ms, statements: 1 });
+  return sent;
+};
+// Base spec HOP in the phones' `legacy` dialect (ChaCha20-Poly1305, the V1
+// root envelope). HOP accepts the dedicated Bulletin allowance signer, not the
+// bot's chat wallet. The ticket is only embedded into the encrypted RichText;
+// it is never logged or written to the durable vault.
+const sendHopFile = async (peerHex, { filePath = null, bytes = null, mime, size, caption = null }) => {
+  const k = norm(peerHex);
   const uploaded = await uploadP2PFile({
-    filePath,
+    ...(bytes ? { bytes } : { filePath }),
     wssUrl: hopUploadNode,
     sender: hopUploadPair,
     maxBytes: fileMaxBytes,
@@ -1070,35 +2074,91 @@ const sendAttachment = async (peerHex, { filePath, mime, size, text = null }) =>
     maxRpcFrameBytes: hopRpcFrameMaxBytes,
     allowInsecure: hopAllowInsecure,
     allowedNodes: hopAllowedNodes.length ? hopAllowedNodes : null,
+    layout: "versioned",
     log,
   });
+  const dims = bytes && mime === "image/png" ? pngDimensions(bytes) : null;
   const messageId = makeAppUuid();
   const opaque = encodeOpaqueRichTextMessage({
     messageId,
     timestamp: stamp(k),
-    text,
+    text: caption,
     attachments: [{
       identifier: uploaded.identifier,
       claimTicket: uploaded.claimTicket,
       wssUrl: uploaded.wssUrl,
       mime,
       size,
-      fileKind: "general",
+      ...(dims ? { fileKind: "image", ...dims } : { fileKind: "general" }),
     }],
   });
-  // The envelope holds the claim ticket; journaled, it lands in the 0600
-  // state file like an inbound attachment's ticket does (see snapshotState).
+  const sent = await enqueueFileMessage(k, messageId, opaque);
+  log("BOT_SENT_FILE", { to: k, rail: "hop", mime, bytes: size });
+  return sent;
+};
+// The envelope holds the key or the claim ticket; journaled, it lands in the
+// 0600 state file like an inbound attachment's ticket does (see snapshotState).
+const enqueueFileMessage = async (k, messageId, opaque) => {
   await journalAnswer(k, { messageId, opaque, supersedes: [] });
-  const { submitted, delivered } = outbound.enqueue(k, opaque, { messageId });
+  catchUpBotInfo(k);
+  const { submitted, delivered } = outbound.enqueue(k, opaque, { messageId, supersedes: typingAndSeen.replyGoingOut(k) });
   await submitted;
-  disarmThinking(peerHex);
-  log("BOT_SENT_FILE", { to: peerHex, mime, bytes: size });
+  disarmThinking(k);
   return { messageId, delivered };
 };
+// One file to a DM peer, on the rail every device of the peer reads (spec
+// 0013 effective set, 0014 "Sending"): Bulletin variant 1, else HOP; else
+// refused. `bytes` (a generated image) or `filePath` (a vault file).
+const sendFile = async (peerHex, { bytes = null, filePath = null, mime, size = null, name = null, caption = null }) => {
+  const k = norm(peerHex);
+  if (sessions.get(k) == null) throw new Error("no active session for peer");
+  const rail = chooseAttachmentRail(effectiveFor(k), { bulletin: Boolean(bulletin), hop: Boolean(hopUploadNode) });
+  if (rail.refused) {
+    log("BOT_FILE_REFUSED", { to: k, reason: rail.refused });
+    throw new Error(rail.refused);
+  }
+  if (rail === "bulletin") {
+    const data = bytes ?? new Uint8Array(fs.readFileSync(filePath));
+    if (size != null && data.length !== size) throw new Error("saved file changed before delivery");
+    return sendBulletinFile(k, { bytes: data, mime, name: name ?? (filePath ? path.basename(filePath) : null), caption });
+  }
+  if (filePath) {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isFile() || stat.size !== size) throw new Error("saved file changed before delivery");
+  }
+  return sendHopFile(k, { bytes, filePath, mime, size: bytes ? bytes.length : size, caption });
+};
+
+// Colour swatches (lib/color.mjs): BOT_COLOR_SWATCH=1 turns them on (the
+// pcdcolor demo bot). A DM with a hex code or an image is answered with a
+// generated swatch and never reaches the brain; a brain answer that names a
+// hex code goes out as a swatch whose caption carries the answer. One
+// message either way: the image on the peer's rail (sendFile), or the text
+// when no rail reaches the peer. Group turns are unchanged.
+const colorSwatch = env.BOT_COLOR_SWATCH === "1" ? createColorSwatch({
+  sendImage: async (peerHex, { bytes, mime, caption }) => {
+    // A live placeholder cannot carry an attachment: close it with the status
+    // line, as deliverToChat does when it edits one.
+    const lp = await takeLivePlaceholder(peerHex);
+    if (lp) {
+      const status = renderTurnStats({ elapsed: lp.tracker.elapsed(), steps: lp.tracker.step });
+      await lp.handle.finalize(status, {}).catch((e) => log("BOT_LIVE_FINALIZE_FAILED", { to: peerHex, error: String(e?.message ?? e) }));
+    }
+    await sendFile(peerHex, { bytes, mime, caption });
+  },
+  sendText: (peerHex, text) => sendText(peerHex, text),
+  readFile: (filePath) => new Uint8Array(fs.readFileSync(filePath)),
+  log,
+}) : null;
+if (colorSwatch) log("BOT_COLOR_SWATCH_ENABLED", { bulletin: Boolean(bulletin), hop: Boolean(hopUploadNode) });
+
+// A vault file (the file commands, POST /send-file): the rail per peer.
+const sendAttachment = (peerHex, { filePath, mime, size, text = null }) => sendFile(peerHex, { filePath, mime, size, caption: text });
 
 // ---------- live replies (one evolving message per slow turn) ----------
 const liveReplies = createLiveReplies({
   send: ({ peerHex, text, editOf, supersedes, ephemeral }) => submitMessage(peerHex, { text, editOf, supersedes, ephemeral }),
+  retract: (peerHex, messageId) => deleteMessage(peerHex, messageId),
   // The lane's delivered promise, bounded: a peer that never fetches the
   // placeholder must not gate the final answer forever.
   awaitAck: (delivered) => Promise.race([
@@ -1176,22 +2236,28 @@ const sendReaction = async (peerHex, targetMessageId, emoji, removed = false) =>
 // placeholder left a locked-phone user unaware their answer had landed.
 // If the peer never fetched the placeholder it is superseded by the answer
 // instead: a status line for progress nobody saw is pure noise.
-const deliverToChat = async (peerHex, text, _deliveryContext = null, turnStats = null) => {
+const deliverToChat = async (peerHex, reply, _deliveryContext = null, turnStats = null) => {
+  // A trailing ```buttons block becomes spec 0006 buttons on the LAST part.
+  const { text, buttons } = prepareReply(peerHex, reply);
   const parts = splitMessageText(text, replyChunkBytes);
   if (parts.length > 1) log("BOT_REPLY_CHUNKED", { to: peerHex, parts: parts.length, chars: text.length });
   const lp = await takeLivePlaceholder(peerHex);
   // Only the unfetched-placeholder path consumes parts[0]; a finalize failure
-  // delivered nothing, so every part still has to go out.
+  // delivered nothing, so every part still has to go out. A placeholder slot
+  // carries text only, so with buttons it never takes the only part.
   let firstPartSent = false;
   if (lp) {
     const status = renderTurnStats({ elapsed: lp.tracker.elapsed(), steps: lp.tracker.step, usage: turnStats });
     try {
-      const { edited } = await lp.handle.finalize(status, { ifUnfetched: parts[0] });
-      firstPartSent = !edited;
+      const { edited } = await lp.handle.finalize(status, buttons && parts.length === 1 ? {} : { ifUnfetched: parts[0] });
+      firstPartSent = !edited && !(buttons && parts.length === 1);
       log("BOT_LIVE_STATUS", { to: peerHex, messageId: lp.handle.messageId, status, edited });
     } catch (e) { log("BOT_LIVE_FINALIZE_FAILED", { to: peerHex, error: String(e?.message ?? e) }); }
   }
-  for (const part of firstPartSent ? parts.slice(1) : parts) await sendText(peerHex, part);
+  const rest = firstPartSent ? parts.slice(1) : parts;
+  for (const [i, part] of rest.entries()) {
+    await sendMessage(peerHex, { text: part, ...(buttons && i === rest.length - 1 ? { buttons } : {}) });
+  }
 };
 
 // A turn is starting: anchor its progress tracker, arm the "thinking"
@@ -1202,9 +2268,26 @@ const deliverToChat = async (peerHex, text, _deliveryContext = null, turnStats =
 // terminal status line still reports how many steps the turn took.
 const beginTurnProgress = (peerHex) => {
   const tracker = progressTrackerFor(peerHex);
+  typingAndSeen.turnStarted(norm(peerHex));
   armThinking(peerHex);
   return (title) => tracker.add(title);
 };
+
+function webGuardFor({ brain: engineBrain, customCmd: custom, policy, bridgePort: port, log: write }) {
+  if (!engineBrain || custom || !hasToolCapability(policy, "web")) return null;
+  if (engineBrain !== "claude") {
+    write("BOT_WEB_UNGUARDED", { engine: engineBrain, detail: "only the claude brain's web tools go through the pca egress guard" });
+    return null;
+  }
+  const guard = createWebGuard({
+    turnBudget: numberEnv("BOT_WEB_TURN_BUDGET", DEFAULT_WEB_TURN_BUDGET, { min: 0, max: 10_000 }),
+    dailyBudget: numberEnv("BOT_WEB_DAILY_BUDGET", DEFAULT_WEB_DAILY_BUDGET, { min: 0, max: 1_000_000 }),
+    bridgePort: port,
+    log: write,
+  });
+  write("BOT_WEB_GUARD", { turnBudget: guard.turnBudget, dailyBudget: guard.dailyBudget });
+  return guard;
+}
 
 // Project registry (BOT_AI_PROJECTS): validated aliases -> dirs, plus lazy
 // per-branch git worktrees. Only meaningful for direct engines.
@@ -1225,8 +2308,12 @@ if (engine && !customCmd) log("BOT_TOOL_POLICY", {
   ...toolPolicySummary(aiToolPolicy),
   enforcement: toolPolicyEnforcement(brain, aiToolPolicy),
 });
+// Claude's web tools go through a per-turn egress proxy that blocks private
+// addresses and meters fetches and searches (lib/web-guard.mjs).
+const webGuard = engine ? webGuardFor({ brain, customCmd, policy: aiToolPolicy, bridgePort, log }) : null;
 const agentRuntime = engine ? createAgentRuntime({
   engine,
+  webGuard,
   engineName: customCmd ? "custom" : brain,
   engineCommand,
   buildArgs: buildEngineArgs,
@@ -1250,8 +2337,21 @@ const agentRuntime = engine ? createAgentRuntime({
     transport: "polkadot-app",
     policy: aiToolPolicy,
     personaPath: path.join(aiWorkspace, "PERSONA.md"),
+    // Spec 0006: the ```buttons hint only when buttons go out as kind 242.
+    buttons: () => extensionOn("buttons"),
+    // Spec 0009: the one-line hint for a turn from a group.
+    group: (sessionKey) => groupContextFor(sessionKey),
   },
-  chat: { sendText, deliver: deliverToChat, beginTurn: beginTurnProgress },
+  // A group turn carries deliveryContext { groupId }: its replies fan out.
+  chat: {
+    sendText: (peerHex, text, context) => (context?.groupId ? deliverToGroup(context.groupId, text) : sendText(peerHex, text)),
+    deliver: (peerHex, reply, context, turnStats) => (context?.groupId
+      ? deliverToGroup(context.groupId, reply)
+      : colorSwatch
+        ? colorSwatch.deliverReply(peerHex, reply, (text) => deliverToChat(peerHex, text, context, turnStats))
+        : deliverToChat(peerHex, reply, context, turnStats)),
+    beginTurn: (peerHex, context) => (context?.groupId ? beginGroupTurn(context.groupId) : beginTurnProgress(peerHex)),
+  },
   username,
   chainConnected,
   log,
@@ -1265,6 +2365,9 @@ const bridgeOperatorContext = brain === "bridge" && aiContextEnabled
     model: aiModel,
     modelPolicy: aiAllowedModels,
     commands: commandCatalog({ allowedModels: aiAllowedModels }),
+    // One context for every peer: the hint only when the operator forces
+    // buttons on; peers without the extension still get the fallback text.
+    buttons: protocolExtensions.enabled.has("buttons"),
   })
   : "";
 
@@ -1310,7 +2413,29 @@ const renderForBrain = (msg) => {
 };
 
 // msg: { text, messageId, kind, attachments?, replyTo?, editOf? }
-const handleInbound = async (peerHex, msg, owedId = null, { reservedBridge = false } = {}) => {
+const handleInbound = async (peerHex, msg, owedId = null, options = {}) => {
+  // Spec 0009: a group message is a group turn (no seen, no 1:1 features).
+  if (msg.group) return handleGroupInbound(peerHex, msg, owedId, options);
+  // Spec 0005: the bot consumes this message now. Its seen rides the reply;
+  // it goes alone only if handling ends with no reply and no running turn.
+  const releaseSeen = typingAndSeen.consumed(norm(peerHex), msg.messageId);
+  try { return await handleDirectInbound(peerHex, msg, owedId, options); }
+  finally { releaseSeen(); }
+};
+
+const handleDirectInbound = async (peerHex, msg, owedId, { reservedBridge = false }) => {
+  // 0011 ruling 7: a group admin command is answered here, never by the brain.
+  if (isAdminCommandText(msg) && !msg.attachments?.length) {
+    const reply = await groupAdmin.command(peerHex, msg.text);
+    persist();
+    // A /remove opened a new epoch: watch its topic now, not at the next sweep.
+    ingress?.resubscribe();
+    await fetchGroupTopics().catch((error) => log("BOT_GROUP2_FETCH_FAILED", { error: String(error?.message ?? error) }));
+    await sendText(peerHex, reply).catch((error) => log("BOT_REPLY_FAILED", { to: peerHex, error: String(error?.message ?? error) }));
+    if (reservedBridge) releaseBridgeReservation();
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
+    return;
+  }
   await fetchAttachments(msg.attachments);
   const fileResult = await handleFileCommand(peerHex, msg);
   if (fileResult?.handled) {
@@ -1320,13 +2445,121 @@ const handleInbound = async (peerHex, msg, owedId = null, { reservedBridge = fal
     if (reservedBridge) releaseBridgeReservation();
     return;
   }
-  if (brain === "echo") {
-    await sendText(peerHex, `Echo: ${synthesizeText(msg.text, msg.attachments)}`).catch((e) => log("BOT_REPLY_FAILED", { error: String(e?.message ?? e) }));
+  // Spec 0008: /start gets the botInfo document, then the greeting as a
+  // normal message, for every brain (a harness never sees it). With the
+  // extension off, a peer that did not list botInfo (spec 0013) or an invalid
+  // botinfo.json, /start is ordinary input.
+  const startInfo = msg.kind === "text" && START_RE.test(msg.text ?? "") && peerGets(peerHex, "botinfo") ? currentBotInfo() : null;
+  if (startInfo) {
+    try {
+      await outbound.enqueue(norm(peerHex), encodeBotInfo(peerHex, startInfo)).submitted;
+      botInfoSent.mark(norm(peerHex), startInfo.version);
+      log("BOT_SENT_BOTINFO", { to: peerHex, version: startInfo.version, on: "start" });
+    } catch (error) { log("BOT_BOTINFO_SEND_FAILED", { to: peerHex, error: String(error?.message ?? error) }); }
+    if (startInfo.greeting) {
+      await sendText(peerHex, startInfo.greeting).catch((error) => log("BOT_REPLY_FAILED", { to: peerHex, error: String(error?.message ?? error) }));
+    }
+    if (reservedBridge) releaseBridgeReservation();
+    // A bridge owed entry is settled by the harness's ACK; this one never
+    // reaches a harness, so settle it here.
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
     return;
   }
-  if (agentRuntime) return agentRuntime.handleMessage(peerHex, msg);
+  // Spec 0007 faucet: /drip is answered here, never by the brain.
+  if (faucet && await faucet.handle(peerHex, msg).catch((e) => { log("BOT_FAUCET_FAILED", { peer: peerHex, error: String(e?.message ?? e) }); return true; })) {
+    // As for /start: no harness sees it, so a bridge owed entry is settled here.
+    if (reservedBridge) releaseBridgeReservation();
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
+    return;
+  }
+  // Coin flip: every message gets the stake button, never a brain turn.
+  if (flip && await flip.handle(peerHex, msg)) {
+    if (reservedBridge) releaseBridgeReservation();
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
+    return;
+  }
+  // Colour swatches: a hex code or an image is answered without the brain.
+  if (colorSwatch && await colorSwatch.handleInbound(peerHex, msg).catch((e) => { log("BOT_REPLY_FAILED", { to: peerHex, error: String(e?.message ?? e) }); return true; })) {
+    if (reservedBridge) releaseBridgeReservation();
+    if (usesBridgeQueue && owedId) settleOwed(owedId);
+    return;
+  }
+  // A chat request with no opener text (the desktop can send one) gets the
+  // bot's greeting. It is not a question, so the meter never gates or
+  // charges it; a brain writes the greeting in its persona (agent-runtime).
+  const emptyOpener = msg.opener === true && !String(msg.text ?? "").trim() && !msg.attachments?.length;
+  const openerGreeting = emptyOpener ? (currentBotInfo()?.greeting || greetText) : null;
+  // Spec 0007 meter: the balance (minus the pending debit) gates the turn; a
+  // turn that ran joins the pending debit, charged in batches (lib/meter.mjs).
+  let meterGate = null;
+  if (meter && !emptyOpener) {
+    try { meterGate = await meter.beforeTurn(peerHex, msg); }
+    catch (e) { log("BOT_METER_FAILED", { peer: peerHex, error: String(e?.message ?? e) }); return; }
+    if (!meterGate.run) return;
+  }
+  // Spec 0008 v3: the brain's answer carries botInfo with the pending debit
+  // this reply adds (submitMessage takes the mark). The mark is set only when
+  // the brain answers, so an error fallback never claims a debit.
+  const markAnswer = () => { if (meterGate?.charge) meteredReplyDue.add(norm(peerHex)); };
+  const chargeTurn = async () => {
+    meteredReplyDue.delete(norm(peerHex));
+    if (meterGate?.charge) await meter.afterTurn(peerHex);
+  };
+  if (brain === "echo" && emptyOpener) {
+    await deliverToChat(peerHex, openerGreeting).catch((e) => log("BOT_REPLY_FAILED", { error: String(e?.message ?? e) }));
+    return;
+  }
+  if (brain === "echo" && bulletin && msg.attachments?.some((a) => a.source === "bulletin")) {
+    // Spec 0012 echo: describe what was decrypted (a PNG's dimensions read
+    // from the plaintext, not from the sender's metadata) and answer with a
+    // generated image of our own: one statement plus one Bulletin transaction.
+    markAnswer();
+    const notes = msg.attachments.map((a) => {
+      if (!a.downloaded) return `[${attachmentNoun(a)} not fetched: ${a.error ?? "unknown error"}]`;
+      const dims = pngDimensions(fs.readFileSync(a.path));
+      return `[${attachmentNoun(a)}${dims ? ` ${dims.width}x${dims.height}` : ""}, ${a.mime}, ${a.size} bytes, verified]`;
+    });
+    const caption = `Echo: ${[msg.text, ...notes].filter(Boolean).join(" ")}`;
+    const png = makePng(32, 32, (x, y) => [x * 8, y * 8, 160]);
+    // No Bulletin authorization (a public bot): the description still goes out as text.
+    const delivered = await sendFile(peerHex, { bytes: png, mime: "image/png", caption })
+      .catch((e) => {
+        log("BOT_ATTACHMENT_SEND_FAILED", { to: norm(peerHex), error: String(e?.message ?? e) });
+        return deliverToChat(peerHex, caption);
+      })
+      .then(() => true, (e) => { log("BOT_REPLY_FAILED", { error: String(e?.message ?? e) }); return false; });
+    if (delivered) await chargeTurn();
+    return;
+  }
+  if (brain === "echo") {
+    markAnswer();
+    // Through deliverToChat, so an echoed ```buttons block exercises spec 0006.
+    const delivered = await deliverToChat(peerHex, `Echo: ${synthesizeText(msg.text, msg.attachments)}`).then(() => true, (e) => { log("BOT_REPLY_FAILED", { error: String(e?.message ?? e) }); return false; });
+    if (delivered) await chargeTurn();
+    return;
+  }
+  if (agentRuntime) {
+    // A turn that ends with no reply (a failed delivery, /stop) closes its
+    // typing hint with typing{stopped}; after a reply this is a no-op.
+    // A metered turn is charged only when the brain answered (onAnswer). An
+    // error fallback ("couldn't reach my agent"), a busy notice, a command,
+    // /stop, or a shutdown interruption (retried later) costs nothing.
+    let result;
+    let answered = false;
+    try {
+      result = await agentRuntime.handleMessage(peerHex, msg, { onAnswer: () => { answered = true; markAnswer(); }, greeting: openerGreeting });
+    } finally {
+      typingAndSeen.turnEnded(norm(peerHex));
+      meteredReplyDue.delete(norm(peerHex));
+    }
+    if (answered) await chargeTurn();
+    return result;
+  }
   // bridge: hand off to an external agent via the HTTP bridge.
-  // The agent replies via POST /send -> sendMessage, which disarms the ack.
+  // The agent replies via POST /send -> sendMessage, which disarms the ack
+  // and ends the typing hint. A harness that never answers stops the hint
+  // after BOT_LIVE_TTL_MS.
+  typingAndSeen.turnStarted(norm(peerHex));
   armThinking(peerHex);
   try {
     enqueueInbound({
@@ -1352,6 +2585,13 @@ const enqueueOwed = (peerHex, owedId, msg, requestId, { reservedBridge = false }
   queuedOwed.add(owedId);
   const k = norm(peerHex);
   enqueueWork(peerHex, async () => {
+    // The peer deleted it (RFC-0003) while it waited: drop it unanswered.
+    if (msg.messageId && deletions.isDeleted(k, msg.messageId) && !owedReplies.get(owedId)?.answer?.length) {
+      if (reservedBridge) releaseBridgeReservation();
+      settleOwed(owedId);
+      log("BOT_DELETED_MESSAGE_DROPPED", { from: k, messageId: msg.messageId, stage: "queued" });
+      return;
+    }
     const answer = owedReplies.get(owedId)?.answer;
     if (answer?.length) {
       // An earlier life already answered; at most the statement is missing.
@@ -1397,6 +2637,28 @@ const noteSeenStatement = (key) => { seenStatements.add(key); trimSet(seenStatem
 // to a hash of requestId:text so we never hold or persist conversation plaintext.
 const messageDedupId = (peerHex, requestId, text, messageId) =>
   `${norm(peerHex)}:${messageId || `h:${bytesToHex(blake2b(enc.encode(`${requestId}:${text}`), { dkLen: 16 }))}`}`;
+// "<peer>:<messageId>" -> attachment ids, so a deletion can discard the
+// downloaded bytes (RFC-0003). In memory only; the media cache TTL covers
+// a restart.
+const receivedAttachments = new Map();
+
+// RFC-0003: drop every copy the bot still holds of a message the peer
+// deleted. An owed entry that is queued is skipped by its work item; one not
+// yet queued is removed here; an unleased bridge delivery is withdrawn. Text
+// already handed to an engine or leased to a harness cannot be recalled: the
+// engine's native session owns it, and the harness gets a `deleted` event.
+const scrubDeleted = (peerHex, targetId) => {
+  const k = norm(peerHex);
+  const key = `${k}:${targetId}`;
+  const index = inboundQueue.findIndex((e) => e.owedId === key && e.leaseId == null && !e.acknowledging);
+  if (index >= 0) {
+    inboundQueue.splice(index, 1);
+    queuedOwed.delete(key);
+  }
+  if (!queuedOwed.has(key) && owedTurns.get(k) !== key && !owedReplies.get(key)?.answer?.length) removeOwed(key);
+  for (const id of receivedAttachments.get(key) ?? []) mediaStore.remove(id);
+  receivedAttachments.delete(key);
+};
 
 // ---------- owed replies (crash-durable at-least-once) ----------
 // A message is deduped and ACKed as soon as it is durably journaled. The record
@@ -1481,6 +2743,7 @@ const journalAnswer = async (k, { messageId, opaque, supersedes }) => {
 // did finally gets them.
 const resendAnswer = async (k, answer) => {
   try {
+    catchUpBotInfo(k);
     const sends = answer.map((a) => outbound.enqueue(k, a.opaque, { messageId: a.messageId, supersedes: a.supersedes }));
     await Promise.all(sends.map((send) => send.submitted));
     log("BOT_OWED_ANSWER_RESENT", { to: k, messages: answer.length });
@@ -1525,6 +2788,19 @@ const snapshotState = () => ({
     // lib/agent-runtime.mjs.
     ...(agentRuntime ? agentRuntime.peerSnapshot(norm(peerHex)) : {}),
     ...(lastActiveAt ? { la: lastActiveAt } : {}),
+    // RFC-0003: tombstones + pending deletions (dl).
+    ...(deletions.snapshot(norm(peerHex)) ? { dl: deletions.snapshot(norm(peerHex)) } : {}),
+    // Spec 0006: the bot's own recent buttons messages (bp), for press checks.
+    ...(sentButtons.snapshot(norm(peerHex)) ? { bp: sentButtons.snapshot(norm(peerHex)) } : {}),
+    // Spec 0008: the peer's own botInfo (bi), when the peer is a bot.
+    ...(peerBotInfo.snapshot(norm(peerHex)) ? { bi: peerBotInfo.snapshot(norm(peerHex)) } : {}),
+    // Spec 0008: the version of our own botInfo last sent to this peer (bs).
+    ...(botInfoSent.snapshot(norm(peerHex)) ? { bs: botInfoSent.snapshot(norm(peerHex)) } : {}),
+    // Spec 0013: the peer's device sets (pc) and our set last sent (cs).
+    ...(peerCaps.snapshot(norm(peerHex)) ? { pc: peerCaps.snapshot(norm(peerHex)) } : {}),
+    ...(capsSent.snapshot(norm(peerHex)) ? { cs: capsSent.snapshot(norm(peerHex)) } : {}),
+    // Spec 0007 meter: the replies not yet charged (md).
+    ...(meter?.snapshot(norm(peerHex)) ? { md: meter.snapshot(norm(peerHex)) } : {}),
   })),
   seen: [...seenRequests].slice(-SEEN_CAP),
   // An unresolved acceptance marker is paired with an owed entry, so its
@@ -1546,12 +2822,16 @@ const snapshotState = () => ({
     ...(o.msg.kind && o.msg.kind !== "text" ? { k: o.msg.kind } : {}),
     ...(o.msg.replyTo ? { q: o.msg.replyTo } : {}),
     ...(o.msg.editOf ? { e: o.msg.editOf } : {}),
+    ...(o.msg.opener ? { op: 1 } : {}),
+    // Spec 0009: a group turn (g.i group id, g.s sender username).
+    ...(o.msg.group ? { g: { i: o.msg.group.id, s: o.msg.group.sender } } : {}),
     ...(o.msg.attachments?.length ? {
       c: o.msg.text, // raw caption; t above is synthesized for older binaries
       a: o.msg.attachments.map((x) => ({
         i: x.id, ct: x.ticketHex, u: x.wssUrl, m: x.mime, s: x.size, kd: x.fileKind,
         ...(x.width != null ? { w: x.width, h: x.height } : {}),
         ...(x.duration != null ? { d: x.duration } : {}),
+        ...(x.source === "bulletin" ? { b: x.bulletin, ...(x.name ? { n: x.name } : {}) } : {}),
       })),
     } : {}),
     ...(o.answer?.length ? {
@@ -1560,6 +2840,11 @@ const snapshotState = () => ({
   })),
   greeted: [...greetedPeers],
   intro: agentRuntime?.introducedList() ?? [],
+  // Spec 0009: the rosters, own seq and recent envelope ids per group.
+  groups: groups.snapshot(),
+  groups2: groupsV2.snapshot(),
+  groupJoins: groupAdmin.snapshot(),
+  ...(dao ? { dao: dao.snapshot() } : {}),
 });
 const greetedPeers = new Set(); // peers we've sent a first-contact greeting (once ever)
 const persist = () => { if (stateStore) stateStore.save(snapshotState()); };
@@ -1575,6 +2860,33 @@ const persistCritical = async () => {
 };
 const fp = (data) => bytesToHex(data.subarray(0, 32)); // dedup key: first 32 bytes, no full-payload encode
 
+// Spec 0009: an allowlisted bot accepts a chat request from a member of an
+// allowed admin's group, for group traffic only: the welcome is not a turn.
+const acceptGroupMember = async (decoded, senderHex, identifierKeyHex) => {
+  const openerId = messageDedupId(senderHex, decoded.messageId, "opener", decoded.messageId);
+  if (seenRequests.has(openerId)) return "handled";
+  const devices = decoded.deviceEncPubKeyHex
+    ? [{ statementAccountId: hexToBytes(decoded.peerStatementAccountIdHex ?? senderHex), encryptionPublicKey: hexToBytes(decoded.deviceEncPubKeyHex) }]
+    : [];
+  buildSession(senderHex, identifierKeyHex, devices);
+  addSessionWatch(senderHex);
+  ingress?.resubscribe();
+  peerClock.observe(senderHex, decoded.timestamp);
+  const accept = decoded.deviceEncPubKeyHex
+    ? encodeOpaqueDeviceChatAcceptedMessage({ timestamp: stamp(senderHex), acceptedRequestId: decoded.messageId, statementAccountId: accountId, encryptionPublicKey: deviceKeypair.publicKey })
+    : encodeOpaqueChatAcceptedMessage({ timestamp: stamp(senderHex), acceptedRequestId: decoded.messageId });
+  try { await outbound.enqueue(senderHex, accept, { forceIdentity: true }).submitted; }
+  catch (error) {
+    log("BOT_ACK_FAILED", { to: senderHex, error: String(error?.message ?? error) });
+    return "deferred";
+  }
+  seenRequests.add(openerId);
+  trimSet(seenRequests, SEEN_CAP);
+  persist();
+  log("BOT_GROUP_MEMBER_ACCEPTED", { from: senderHex, requestId: decoded.messageId });
+  return "handled";
+};
+
 const handleOpener = async (data) => {
   let decoded;
   // Unlike session batches, an opener has no per-message isolation: a welcome
@@ -1583,11 +2895,38 @@ const handleOpener = async (data) => {
   try { decoded = decodeEncryptedChatRequestPayload(data, identityPrivateKey, accountId); }
   catch (e) { log("BOT_OPENER_DECODE_FAILED", { error: String(e?.message ?? e) }); return; }
   const senderHex = norm(decoded.peerAccountIdHex);
-  if (!isAllowed(senderHex)) { log("BOT_REJECTED_UNLISTED", { from: senderHex }); return; }
+  const groupOnly = !isAllowed(senderHex);
+  // 0011: "Join request: <name> [grp:<inviteId>:<proof>]" to an admin bot is
+  // accepted silently when the proof matches one of its groups' invites; the
+  // joinRequest follows on the session.
+  const joinOpener = extensionOn("groups") && groupsV2.acceptsJoinOpener(senderHex, decoded.text);
+  if (groupOnly && !joinOpener && !groupAdmitted(senderHex)) { log("BOT_REJECTED_UNLISTED", { from: senderHex }); return; }
+  // A held request waits for its retry; one whose window closed is dropped.
+  const waitKey = fp(data);
+  const held = identifierWait.status(waitKey);
+  if (held === "waiting") return "waiting";
+  if (held === "expired") return;
   const identifierKeyHex = await resolveIdentifierKey(senderHex);
-  if (!identifierKeyHex) { log("BOT_OPENER_NO_IDENTIFIER", { from: senderHex }); return; }
+  if (!identifierKeyHex) {
+    if (!identifierWait.hold(waitKey, senderHex, data)) return "deferred";
+    log("BOT_OPENER_WAITING_IDENTIFIER", { from: senderHex, windowMs: identifierRetryMs });
+    return "waiting";
+  }
   if (!verifyChatRequestIdentityProof(decoded, identityPrivateKey, hexToBytes(identifierKeyHex))) {
     log("BOT_OPENER_BAD_PROOF", { from: senderHex }); return;
+  }
+  if (groupOnly || joinOpener) {
+    const first = !seenRequests.has(messageDedupId(senderHex, decoded.messageId, "opener", decoded.messageId));
+    const accepted = await acceptGroupMember(decoded, senderHex, identifierKeyHex);
+    // The capability in the opener is a join request (0011 Joining): the
+    // first time only, and after the accept so a welcome has a session.
+    if (joinOpener && first && accepted === "handled") {
+      enqueueWork(senderHex, async () => {
+        log("BOT_GROUP2_JOIN_REQUEST", { from: senderHex, group: joinOpener.groupId, via: "opener", outcome: await groupAdmin.joinRequest(senderHex, joinOpener) });
+        persist();
+      });
+    }
+    return accepted;
   }
   // App UUIDs are normally globally unique, but they are peer-controlled
   // input. Namespace opener dedup/owed records so one malicious peer cannot
@@ -1619,12 +2958,12 @@ const handleOpener = async (data) => {
   ingress?.resubscribe(); // watch this peer's session topics by push, not just sweep
   // The opener's welcome message is a RichText and can carry attachments
   // (e.g. a photo as the very first message) — route them like session ones.
-  const openerAttachments = (decoded.welcomeMessage?.attachments ?? [])
-    .filter((a) => a.kind === "p2pMixnetFile").map(toAttachmentMeta);
+  const openerAttachments = richTextAttachments(decoded.welcomeMessage?.attachments);
   const openerMsg = {
     text: decoded.text ?? "",
     messageId: decoded.messageId,
     kind: openerAttachments.length ? "richText" : "text",
+    opener: true, // an empty opener is greeted (handleInbound)
     ...(openerAttachments.length ? { attachments: openerAttachments } : {}),
   };
   if (isNew) {
@@ -1656,13 +2995,23 @@ const handleOpener = async (data) => {
         encryptionPublicKey: deviceKeypair.publicKey,
       })
     : encodeOpaqueChatAcceptedMessage({ timestamp: stamp(senderHex), acceptedRequestId: decoded.messageId });
+  // Spec 0013: a peer that never listed botInfo (every peer at its first
+  // request, unless it is a bot we know) gets it later, with the first reply
+  // after its capabilities arrive (catch-up).
+  const botInfo = peerGets(senderHex, "botinfo") ? currentBotInfo() : null;
   try {
     // Same-tick enqueues ride one statement: [accept, welcome] on first
     // contact. An empty BOT_ACK_TEXT sends the accept alone — an empty text
     // message is an empty bubble on the phone, not "no welcome".
     const a = outbound.enqueue(senderHex, accept, { forceIdentity: true });
     const w = ackText ? outbound.enqueue(senderHex, encodeOpaqueTextMessage({ timestamp: stamp(senderHex), text: ackText }), { forceIdentity: true }) : null;
-    await Promise.all([a.submitted, w?.submitted]);
+    // Spec 0013: our capabilities once per chat, in the same statement (the
+    // bot's statement account is its identity account, so the identity
+    // session names the sending device).
+    catchUpCapabilities(senderHex, { forceIdentity: true });
+    // Spec 0008: botInfo right after the accept, in the same statement.
+    const b = botInfo ? outbound.enqueue(senderHex, encodeBotInfo(senderHex, botInfo), { forceIdentity: true }) : null;
+    await Promise.all([a.submitted, w?.submitted, b?.submitted]);
   } catch (error) {
     pendingOpenerAcks.add(openerId);
     // Every pending acceptance still owns an owed entry, so MAX_OWED bounds
@@ -1676,6 +3025,10 @@ const handleOpener = async (data) => {
     return "deferred";
   }
   if (pendingOpenerAcks.delete(openerId)) persist();
+  if (botInfo) {
+    botInfoSent.mark(norm(senderHex), botInfo.version);
+    log("BOT_SENT_BOTINFO", { to: senderHex, version: botInfo.version, on: "accept" });
+  }
   log("BOT_RECEIVED_OPENER", { from: senderHex, requestId: decoded.messageId, chars: String(decoded.text ?? "").length, ...(openerAttachments.length ? { attachments: openerAttachments.length } : {}) });
   // A transient acceptance failure leaves the durable owed record behind but
   // deliberately does not start its brain work until the peer has a session.
@@ -1764,7 +3117,10 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   // A session may survive a restart after the operator removes its peer from
   // BOT_ALLOWED_PEERS. Enforce the current policy before decrypting or doing
   // any acknowledgement work for that old channel.
-  if (!isAllowed(peerHex)) {
+  // Spec 0009: a peer outside the allowlist that is a member of an allowed
+  // admin's group gets its group kinds through, nothing else.
+  const groupOnly = !isAllowed(peerHex);
+  if (groupOnly && !groupAdmitted(peerHex)) {
     log("BOT_REJECTED_UNLISTED_SESSION", { from: norm(peerHex) });
     return "handled";
   }
@@ -1783,24 +3139,38 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   if (decoded?.kind !== "request") return "handled";
   const fresh = [];   // messages that run the brain (journaled + owed)
   const declines = []; // call offers to auto-decline after the ACK
+  const groupControls = []; // spec 0011 kind-249 controls, handled after the ACK
+  const joinPresses = []; // 0011 ruling 6: the owner's Approve / Reject, after the ACK
   const stops = [];
   const newlySeen = [];
   const batchSeen = new Set();
+  const deletedNow = []; // RFC-0003 targets deleted by this batch
   let stateChanged = false;
   let undecodable = 0;
-  for (const m of decoded.messages ?? []) {
+  // Spec 0013: which device sent this batch. A device session names it (its
+  // statement account); the identity session does not, so there a device the
+  // same batch accepted with stands in, else the identity account.
+  const senderHex = norm(bytesToHex(senderAccountId));
+  const acceptedDevice = (decoded.messages ?? []).find((x) => x.kind === "deviceChatAccepted" && x.statementAccountId)?.statementAccountId;
+  const sendingDevice = senderHex !== norm(peerHex) ? senderHex : acceptedDevice ? norm(bytesToHex(acceptedDevice)) : norm(peerHex);
+  for (let m of decoded.messages ?? []) {
     peerClock.observe(norm(peerHex), m.timestamp);
     // Initiator side of an outgoing greeting: the peer's accept can advertise
     // their device encryption key — fold it into the session (and subscribe to
     // its topics) or the peer's device-channel replies would go unseen.
     if ((m.kind === "deviceChatAccepted" || m.kind === "deviceAdded") && m.encryptionPublicKey) {
       const entry = sessions.get(norm(peerHex));
+      const known = rosterOf(peerHex).includes(norm(bytesToHex(m.statementAccountId)));
       if (entry) {
         buildSession(peerHex, entry.identifierKeyHex, [{ statementAccountId: m.statementAccountId, encryptionPublicKey: m.encryptionPublicKey }]);
         ingress?.resubscribe();
         stateChanged = true;
         log("BOT_PEER_DEVICE_ADDED", { from: peerHex, device: norm(bytesToHex(m.encryptionPublicKey)).slice(0, 16) });
       }
+      // Spec 0013: a new device has not seen our set; it rides the next
+      // message. Until the device sends its own, it counts as baseline. (A
+      // phone fans out deviceAdded for devices the bot already knows.)
+      if (m.kind === "deviceAdded" && !known) capsSent.forget(norm(peerHex));
       continue;
     }
     // deviceRemoved (18): the peer unpaired a device (Android's fan-out sends
@@ -1818,10 +3188,32 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
           log("BOT_PEER_DEVICE_REMOVED", { from: peerHex, device: removed.slice(0, 16), remaining: kept.length });
         }
       }
+      if (removed) peerCaps.removeDevice(norm(peerHex), removed);
+      continue;
+    }
+    // Spec 0013: a device's capabilities. Stored per device (a later
+    // message timestamp wins); never answered, never a message, never deduped
+    // (a resend only stores the same set again).
+    if (m.kind === "capabilities") {
+      const outcome = peerCaps.record(norm(peerHex), sendingDevice, m.capabilities, m.timestamp);
+      if (outcome === "stored") stateChanged = true;
+      log("BOT_RECEIVED_CAPABILITIES", {
+        from: peerHex, device: sendingDevice.slice(0, 16), kinds: m.capabilities.kinds.length,
+        fileVariants: m.capabilities.fileVariants, hopDialects: m.capabilities.hopDialects, features: m.capabilities.features,
+        ...(outcome === "stale" ? { stale: true } : {}),
+      });
       continue;
     }
     if (m.kind === "undecodable") {
       undecodable += 1;
+      continue;
+    }
+    const groupKind = m.kind === "groupInfo" || m.kind === "groupMessage" || m.kind === "groupLeave" || m.kind === "groupControl";
+    // 0011 rulings 6 and 7: a group member outside the allowlist may still
+    // send the admin commands and press a forwarded join request's buttons.
+    const joinPress = m.kind === "buttonPress" && groupAdmin.ownsPress(peerHex, m.targetMessageId);
+    if (groupOnly && !groupKind && !joinPress && !isAdminCommandText(m)) {
+      if (m.kind !== "chatAccepted" && m.kind !== "typing" && m.kind !== "seen") log("BOT_GROUP_ONLY_DROPPED", { from: peerHex, kind: m.kind });
       continue;
     }
     // /stop: cancel the peer's in-flight turn. Handled synchronously HERE —
@@ -1835,16 +3227,113 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
       batchSeen.add(id); newlySeen.push(id); stops.push(id);
       continue;
     }
+    // Which extension kinds this peer sends: a log, it gates nothing.
+    if (m.kind === "buttons" || m.kind === "buttonPress" || m.kind === "typing" || m.kind === "seen" || m.kind === "botInfo" || m.kind === "transactionReference"
+      || (m.kind === "unsupported" && m.contentKind >= 240 && m.contentKind <= 249)) {
+      observeExtension(peerHex, m.kind === "unsupported" ? "extension" : m.kind);
+    }
+    // Spec 0005: typing and seen are ephemeral signals. Never answered, never
+    // fed to the brain, never stored or deduped (a duplicate only logs twice).
+    // The bot keeps no per-message delivery state, so a seen changes nothing.
+    if (m.kind === "typing") {
+      logDebug("BOT_RECEIVED_TYPING", { from: peerHex, kind: m.typingKind, until: m.until });
+      continue;
+    }
+    if (m.kind === "seen") {
+      logDebug("BOT_RECEIVED_SEEN", { from: peerHex, upTo: m.upTo, at: m.at });
+      continue;
+    }
+    // Spec 0008: a peer's botInfo (another bot) is stored, latest version
+    // wins, and never answered: two bots must not loop on each other.
+    if (m.kind === "botInfo") {
+      // Owner ruling (0013): a bot advertises botInfo by sending it.
+      peerCaps.noteBot(norm(peerHex), sendingDevice);
+      const outcome = peerBotInfo.record(norm(peerHex), m);
+      if (outcome === "stored") stateChanged = true;
+      log("BOT_RECEIVED_BOTINFO", { from: peerHex, kind: m.botKind, name: m.name, version: m.version, commands: m.commands.length, ...(outcome === "stale" ? { stale: true } : {}) });
+      continue;
+    }
+    // Spec 0009: group kinds (lib/groups.mjs has the rules). A groupMessage
+    // with text-like content runs a group turn; the rest changes the roster.
+    // Deduped per peer like any message, and group-wide by envelope id.
+    if (groupKind) {
+      observeExtension(peerHex, m.kind);
+      if (!m.messageId) continue;
+      const groupRef = m.groupId ?? Object.values(m.control ?? {})[0]?.groupId;
+      const id = messageDedupId(peerHex, decoded.requestId, `${m.kind}:${groupRef}`, m.messageId);
+      if (seenRequests.has(id) || batchSeen.has(id)) continue;
+      batchSeen.add(id); newlySeen.push(id);
+      if (!extensionOn("groups")) {
+        log("BOT_GROUP_IGNORED", { from: peerHex, kind: m.kind, reason: "the groups extension is off" });
+        continue;
+      }
+      stateChanged = true;
+      // Spec 0011 controls run after the ACK (a welcome reads the topic).
+      if (m.kind === "groupControl") { groupControls.push(m); continue; }
+      const turn = receiveGroupContent(peerHex, m);
+      if (turn) fresh.push({ id, msg: turn });
+      continue;
+    }
+    // A buttonPress runs a brain turn, but only for a buttons message this
+    // bot sent to THIS peer; a foreign or unknown press is logged and dropped.
+    if (m.kind === "buttonPress") {
+      if (!m.messageId) continue;
+      const id = messageDedupId(peerHex, decoded.requestId, `buttonPress:${m.targetMessageId}:${m.row}:${m.index}`, m.messageId);
+      if (seenRequests.has(id) || batchSeen.has(id)) continue;
+      batchSeen.add(id); newlySeen.push(id);
+      const press = { from: peerHex, messageId: m.targetMessageId, row: m.row, index: m.index };
+      if (joinPress) {
+        stateChanged = true;
+        log("BOT_RECEIVED_BUTTON_PRESS", { ...press, joinRequest: true });
+        joinPresses.push(m);
+        continue;
+      }
+      const label = sentButtons.label(norm(peerHex), m.targetMessageId, m.row, m.index);
+      if (label == null) {
+        stateChanged = true;
+        log("BOT_BUTTON_PRESS_IGNORED", { ...press, reason: "not a button this bot sent to this peer" });
+        continue;
+      }
+      log("BOT_RECEIVED_BUTTON_PRESS", press);
+      fresh.push({ id, msg: { text: buttonPressText(label, m.payload), messageId: m.messageId, kind: "text" } });
+      continue;
+    }
     // Brain-run kinds. Text must be non-empty unless attachments carry the
-    // content (a caption-less photo).
-    const attachments = (m.richText?.attachments ?? []).filter((a) => a.kind === "p2pMixnetFile").map(toAttachmentMeta);
-    const isBrainKind = (m.kind === "text" || m.kind === "richText" || m.kind === "reply" || m.kind === "edited")
+    // content (a caption-less photo). A buttons message from a peer reaches
+    // the brain as its fallback text (the brain cannot press buttons).
+    if (m.kind === "buttons") m = { ...m, kind: "text", text: buttonsFallbackText(m.text, m.rows) };
+    // Spec 0013 buttons fallback: a number or a label of the last menu sent
+    // as text is that button's press.
+    if (m.kind === "text") {
+      const press = fallbackPress(peerHex, m.text);
+      if (press) {
+        log("BOT_RECEIVED_BUTTON_PRESS", { from: peerHex, messageId: m.messageId ?? null, fallback: true });
+        m = { ...m, text: press };
+      }
+    }
+    if (m.kind === "attachment") m = { ...m, text: m.caption ?? "" };
+    const attachments = attachmentsOf(m);
+    const isBrainKind = (m.kind === "text" || m.kind === "richText" || m.kind === "reply" || m.kind === "edited" || m.kind === "attachment")
       && typeof m.text === "string" && (m.text.length > 0 || attachments.length > 0);
     if (isBrainKind) {
       const id = messageDedupId(peerHex, decoded.requestId, `${m.kind}:${m.text}`, m.messageId);
       const alreadySeen = seenRequests.has(id) || batchSeen.has(id);
       if (alreadySeen) continue;
       batchSeen.add(id); newlySeen.push(id);
+      // RFC-0003: never answer a message the peer already deleted (the
+      // deletion can arrive first), and never let an edit revive one.
+      const k = norm(peerHex);
+      const editOfDeleted = m.kind === "edited" && deletions.isDeleted(k, m.targetMessageId);
+      if ((m.messageId && deletions.arrived(k, m.messageId)) || editOfDeleted) {
+        stateChanged = true;
+        log("BOT_DELETED_MESSAGE_DROPPED", { from: k, messageId: m.messageId ?? null, stage: editOfDeleted ? "edit" : "arrival" });
+        continue;
+      }
+      if (m.messageId && attachments.length) {
+        receivedAttachments.set(`${k}:${m.messageId}`, attachments.map((a) => a.id));
+        trimMap(receivedAttachments, SEEN_CAP);
+      }
+      logAttachmentReceived(k, m);
       fresh.push({
         id,
         msg: {
@@ -1883,10 +3372,44 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
       // ringing forever. Log the purpose byte to learn its values in the wild.
       log("BOT_CALL_OFFER", { from: peerHex, purpose: m.purpose, sdpLength: m.sdpLength });
       declines.push(m.messageId);
+    } else if (m.kind === "deleted") {
+      // RFC-0003: applied only to a message this peer sent us (the receive
+      // record is keyed by peer). Never rendered, never answered.
+      const k = norm(peerHex);
+      observeExtension(k, "deleted");
+      stateChanged = true;
+      if (!m.targetMessageId) continue;
+      const key = `${k}:${m.targetMessageId}`;
+      const outcome = deletions.record(k, m.targetMessageId, { known: seenRequests.has(key) || batchSeen.has(key) });
+      if (outcome === "applied") deletedNow.push(m.targetMessageId);
+      log("BOT_RECEIVED_DELETED", {
+        from: peerHex,
+        messageId: m.targetMessageId,
+        applied: outcome === "applied" ? true : outcome === "pending" ? "pending" : false,
+        ...(outcome === "duplicate" ? { duplicate: true } : {}),
+      });
+      if (outcome === "applied") enqueueEvent({ chat_id: peerHex, kind: "deleted", message_id: m.messageId, target_message_id: m.targetMessageId, text: "[user deleted one of their messages]" });
+    } else if (m.kind === "transactionReference") {
+      // Spec 0007: stored per peer, never answered, never trusted. The meter
+      // re-reads the chain (the reference may be a top-up) and only logs.
+      const k = norm(peerHex);
+      const ref = { messageId: m.messageId, chainId: m.chainId, hash: `0x${bytesToHex(m.hash)}`, status: m.status, block: m.block, note: m.note, intentMessageId: m.intentMessageId, at: Date.now() };
+      const refs = peerTxRefs.get(k) ?? [];
+      peerTxRefs.delete(k);
+      peerTxRefs.set(k, [...refs, ref].slice(-PEER_TX_REFS_CAP));
+      trimMap(peerTxRefs, SEEN_CAP);
+      log("BOT_RECEIVED_TX_REFERENCE", { from: peerHex, status: m.status, block: m.block, hash: ref.hash, note: m.note, ...(m.intentMessageId ? { intentMessageId: m.intentMessageId } : {}) });
+      if (meter) meter.onReference(k, ref);
+      if (flip) flip.onReference(k, ref);
     } else if (m.kind === "unsupported") {
       log("BOT_UNSUPPORTED_CONTENT", { from: peerHex, contentKind: m.contentKind });
     }
     // chatAccepted / dataChannelClosed: nothing to do.
+  }
+  if (deletedNow.length) {
+    const gone = new Set(deletedNow);
+    for (let i = fresh.length - 1; i >= 0; i -= 1) if (gone.has(fresh[i].msg.messageId)) fresh.splice(i, 1);
+    for (const target of deletedNow) scrubDeleted(peerHex, target);
   }
   if (fresh.length && !reserveAdmission(peerHex, fresh.length)) return "deferred";
   const addedOwed = [];
@@ -1939,6 +3462,14 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
       if (lp) await lp.handle.finalize("⏹ Stopped.").catch((e) => log("BOT_LIVE_FINALIZE_FAILED", { to: peerHex, error: String(e?.message ?? e) }));
       else await sendText(peerHex, stopped ? "⏹ Stopped." : "Nothing to stop right now.").catch(() => {});
     })();
+  }
+  for (const m of groupControls) enqueueWork(peerHex, () => handleGroupControl(peerHex, m));
+  for (const m of joinPresses) {
+    enqueueWork(peerHex, async () => {
+      const reply = await groupAdmin.press(peerHex, m);
+      persist();
+      await sendText(peerHex, reply).catch((error) => log("BOT_REPLY_FAILED", { to: peerHex, error: String(error?.message ?? error) }));
+    });
   }
   for (const offerId of declines) {
     enqueueWork(peerHex, async () => {
@@ -2034,6 +3565,7 @@ const buildWatch = () => {
   pruneSessions();
   const watch = new Map(); // bare-hex topic -> {kind:"opener"} | {kind:"session", peerHex, session, sender}
   for (const topic of requestDayTopics()) watch.set(topicHex(topic), { kind: "opener", topic });
+  for (const topic of groupsV2.topics()) watch.set(topicHex(topic), { kind: "group", topic });
   for (const peerHex of watchedSessionPeers) {
     const entry = sessions.get(peerHex);
     if (entry == null) continue;
@@ -2073,6 +3605,8 @@ const dispatchStatement = async (st, watch, target = null) => {
   let outcome;
   if (route.kind === "opener") {
     outcome = await handleOpener(data);
+  } else if (route.kind === "group") {
+    outcome = await handleGroupStatement(st);
   } else {
     outcome = await handleSessionStatement(data, route.peerHex, route.session, route.sender);
   }
@@ -2082,6 +3616,10 @@ const dispatchStatement = async (st, watch, target = null) => {
     tickDeferred += 1;
     return;
   }
+  // An opener held for its sender's identifier key: not seen, not
+  // backpressure. The identifier wait replays it (or a sweep drops it once
+  // the window closed).
+  if (outcome === "waiting") return;
   // Only dedup after a handler has either completed or deliberately rejected
   // the statement. Transport ACK failures return "deferred" above so retries
   // still reach the ACK path instead of being silently ignored.
@@ -2104,7 +3642,8 @@ const queueStatement = (st, watch) => {
   // New openers need a decrypt before their peer is known, so they share one
   // short ordered lane. Established sessions are keyed by peer and run in
   // parallel within the global cap.
-  const routeKey = target.kind === "session" ? `session:${norm(target.peerHex)}` : "openers";
+  // Group statements share one ordered lane (a state before the carriers it admits).
+  const routeKey = target.kind === "session" ? `session:${norm(target.peerHex)}` : target.kind === "group" ? "groups" : "openers";
   const task = statementDispatcher.run(routeKey, () => dispatchStatement(st, watch, target));
   if (task) return task.catch((error) => log("BOT_DISPATCH_FAILED", { error: String(error?.message ?? error) }));
   tickDeferred += 1;
@@ -2271,7 +3810,7 @@ const startBridge = () => {
           },
           // Capability advertisement for harness adapters (OpenClaw-style
           // supportsEdit gating): edits exist and are throttled server-side.
-          live: { supportsEdit: true, minEditMs: liveMinEditMs, placeholderAfterMs: thinkingText ? thinkingAfterMs : null },
+          live: { supportsEdit: true, minEditMs: liveMinEditMs, placeholderAfterMs: thinkingText && thinkingAfterMs > 0 ? placeholderAfterMs() : null },
         });
       }
       if (req.method === "GET" && url.pathname === "/inbound") {
@@ -2368,8 +3907,18 @@ const startBridge = () => {
         return json(200, { success: true, renewed: result.renewed, lease_ms: BRIDGE_LEASE_MS });
       }
       if (req.method === "POST" && url.pathname === "/send") {
-        const { chat_id: chatId, text, file_path: filePath, reply_to: replyTo, edit_of: editOf } = await readJson(req);
+        const { chat_id: chatId, text, file_path: filePath, reply_to: replyTo, edit_of: editOf, group_id: groupId } = await readJson(req);
         const hasText = typeof text === "string" && text.length > 0;
+        // Spec 0009: an answer to a group turn fans out to the group.
+        if (groupId != null) {
+          if (typeof groupId !== "string" || (!groups.get(groupId) && !groupsV2.get(groupId))) return json(404, { success: false, error: "unknown group_id" });
+          if (!hasText) return json(400, { success: false, error: "text required for a group" });
+          if (Buffer.byteLength(text) > BRIDGE_TEXT_MAX_BYTES) return json(413, { success: false, error: "text too large" });
+          const messageId = await deliverToGroup(groupId, text);
+          return messageId
+            ? json(200, { success: true, message_id: messageId })
+            : json(409, { success: false, error: "the bot is not sending to this group" });
+        }
         if (!chatId || (!hasText && !filePath)) return json(400, { success: false, error: "chat_id and text or file_path required" });
         if (!PEER_ID_RE.test(String(chatId))) return json(400, { success: false, error: "invalid chat_id" });
         if (hasText && Buffer.byteLength(text) > BRIDGE_TEXT_MAX_BYTES) return json(413, { success: false, error: "text too large" });
@@ -2411,9 +3960,13 @@ const startBridge = () => {
           return json(200, { success: true, message_id: String(editOf), coalesced: true });
         }
         // Long harness answers are chunked like direct-engine ones; the
-        // outbound lane keeps the parts ordered on the wire.
-        const parts = splitMessageText(text, replyChunkBytes);
-        if (parts.length > 1) log("BOT_REPLY_CHUNKED", { to: chatId, parts: parts.length, chars: text.length });
+        // outbound lane keeps the parts ordered on the wire. A trailing
+        // ```buttons block rides the last part (spec 0006, see deliverToChat);
+        // a quoted answer is a reply, not a buttons message, so it gets the
+        // fallback text.
+        const { text: replyText, buttons } = prepareReply(chatId, text, { allowButtons: !replyTo });
+        const parts = splitMessageText(replyText, replyChunkBytes);
+        if (parts.length > 1) log("BOT_REPLY_CHUNKED", { to: chatId, parts: parts.length, chars: replyText.length });
         let firstId = null;
         const lp = await takeLivePlaceholder(chatId);
         if (lp) {
@@ -2426,15 +3979,20 @@ const startBridge = () => {
             lp.handle.finalize(status).catch((e) => log("BOT_LIVE_FINALIZE_FAILED", { to: chatId, error: String(e?.message ?? e) }));
           } else {
             try {
-              const { edited, messageId } = await lp.handle.finalize(status, { ifUnfetched: parts[0] });
-              if (!edited) firstId = messageId; // the unfetched slot holds parts[0]
+              const onlyPartHasButtons = buttons && parts.length === 1;
+              const { edited, messageId } = await lp.handle.finalize(status, onlyPartHasButtons ? {} : { ifUnfetched: parts[0] });
+              if (!edited && !onlyPartHasButtons) firstId = messageId; // the unfetched slot holds parts[0]
               log("BOT_LIVE_STATUS", { to: chatId, messageId: lp.handle.messageId, status, edited });
             } catch (e) { log("BOT_LIVE_FINALIZE_FAILED", { to: chatId, error: String(e?.message ?? e) }); }
           }
         }
         for (const [i, part] of parts.entries()) {
           if (i === 0 && firstId) continue;
-          const id = await sendMessage(chatId, { text: part, replyTo: i === 0 && replyTo ? String(replyTo) : null });
+          const id = await sendMessage(chatId, {
+            text: part,
+            replyTo: i === 0 && replyTo ? String(replyTo) : null,
+            ...(buttons && i === parts.length - 1 ? { buttons } : {}),
+          });
           if (i === 0) firstId = id;
         }
         return json(200, { success: true, message_id: firstId, ...(parts.length > 1 ? { parts: parts.length } : {}) });
@@ -2477,6 +4035,7 @@ let shuttingDown = false;
 const gracefulShutdown = async (code = 0) => {
   if (shuttingDown) return;
   shuttingDown = true;
+  identifierWait.stop(); // no held opener is replayed into a closing process
   try { bridgeServer?.close(); } catch { /* already closed */ }
   try {
     await Promise.race([
@@ -2484,6 +4043,15 @@ const gracefulShutdown = async (code = 0) => {
       new Promise((resolve) => setTimeout(resolve, 5000)),
     ]);
   } catch (e) { log("BOT_SHUTDOWN_AGENT_FAILED", { error: String(e?.message ?? e) }); }
+  // Meter: charge every pending debit before the process ends (the session
+  // state also keeps it, for a crash). Bounded: a chain that does not include
+  // it cannot hold the exit.
+  if (meter) {
+    await Promise.race([
+      meter.flushAll("shutdown"),
+      new Promise((resolve) => setTimeout(resolve, 60_000)),
+    ]);
+  }
   try { await stateStore?.flush(); }
   catch (e) { log("BOT_SHUTDOWN_STATE_FAILED", { error: String(e?.message ?? e) }); }
   process.exit(code);
@@ -2574,12 +4142,20 @@ const normalizeRestoredState = (raw) => {
     owed: keysValid ? array(raw.owed, MAX_OWED) : [],
     greeted: keysValid ? array(raw.greeted, MAX_SESSIONS) : [],
     intro: array(raw.intro, MAX_SESSIONS),
+    groups: array(raw.groups, 200),
+    groups2: array(raw.groups2, 200),
+    groupJoins: array(raw.groupJoins, 500),
   };
 };
 const restored = normalizeRestoredState(rawStoredState);
 // The runtime decides which persisted resume tokens are still valid (they're
 // scoped to the engine + the cwd they were captured in; see agent-runtime).
 agentRuntime?.noteRestoredAgent(restored?.agent ?? null);
+// Groups first: an allowlisted bot admits a group member's session by them.
+groups.restore(restored?.groups);
+groupsV2.restore(restored?.groups2);
+groupAdmin.restore(restored?.groupJoins);
+dao?.restore(restored?.dao);
 let restoredPeers = 0;
 // Peers refused by the current allowlist: a session and its owed entries
 // are one refused peer, not one refusal per record.
@@ -2589,7 +4165,7 @@ for (const p of restored?.peers ?? []) {
   // trip a Docker restart loop — skip it and keep the rest of the sessions.
   try {
     if (!p || typeof p !== "object" || typeof p.peerHex !== "string" || typeof p.identifierKeyHex !== "string") continue;
-    if (!isAllowed(p.peerHex)) {
+    if (!isAllowed(p.peerHex) && !groupAdmitted(p.peerHex)) {
       restoredUnauthorized.add(norm(p.peerHex));
       log("BOT_STATE_PEER_UNAUTHORIZED", { peer: norm(p.peerHex) });
       continue;
@@ -2609,6 +4185,14 @@ for (const p of restored?.peers ?? []) {
     if (entry && Number.isSafeInteger(p.la) && p.la > 0) entry.lastActiveAt = p.la;
     addSessionWatch(p.peerHex);
     agentRuntime?.restorePeer(norm(p.peerHex), { rs: p.rs, mo: p.mo, pj: p.pj, br: p.br });
+    deletions.restore(norm(p.peerHex), p.dl);
+    sentButtons.restore(norm(p.peerHex), p.bp);
+    peerBotInfo.restore(norm(p.peerHex), p.bi);
+    botInfoSent.restore(norm(p.peerHex), p.bs);
+    peerCaps.restore(norm(p.peerHex), p.pc);
+    capsSent.restore(norm(p.peerHex), p.cs);
+    meter?.restore(norm(p.peerHex), p.md);
+    flip?.remember(p.peerHex);
     restoredPeers += 1;
   } catch (e) { log("BOT_STATE_PEER_SKIPPED", { peer: p?.peerHex, error: String(e?.message ?? e) }); }
 }
@@ -2623,7 +4207,7 @@ let restoredOwed = 0;
 for (const o of restored?.owed ?? []) {
   try {
     if (!o?.id || !o?.p || typeof o?.t !== "string") continue;
-    if (!isAllowed(o.p)) {
+    if (!isAllowed(o.p) && !(o.g && groupAdmitted(o.p))) {
       restoredUnauthorized.add(norm(o.p));
       log("BOT_STATE_OWED_UNAUTHORIZED", { peer: norm(o.p) });
       continue;
@@ -2634,11 +4218,14 @@ for (const o of restored?.owed ?? []) {
       kind: o.k ?? "text",
       ...(o.q ? { replyTo: o.q } : {}),
       ...(o.e ? { editOf: o.e } : {}),
+      ...(o.op ? { opener: true } : {}),
+      ...(typeof o.g?.i === "string" ? { group: { id: o.g.i, sender: String(o.g.s ?? "") } } : {}),
       ...(Array.isArray(o.a) && o.a.length ? {
         attachments: o.a.map((x) => ({
           id: x.i, ticketHex: x.ct, wssUrl: x.u, mime: x.m, size: x.s, fileKind: x.kd,
           ...(x.w != null ? { width: x.w, height: x.h } : {}),
           ...(x.d != null ? { duration: x.d } : {}),
+          ...(x.b ? { source: "bulletin", bulletin: x.b, ...(x.n ? { name: x.n } : {}) } : {}),
         })),
       } : {}),
     };
@@ -2650,6 +4237,10 @@ for (const o of restored?.owed ?? []) {
   } catch (e) { log("BOT_STATE_OWED_SKIPPED", { error: String(e?.message ?? e) }); }
 }
 pumpOwed();
+// Signals are handled from here: the first await below (a durable write, slow
+// under load) must not open a window where SIGTERM kills the process without
+// the exit hook that releases the pidfile.
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { void gracefulShutdown(0); });
 // The device private key is random rather than seed-derived. Make its first
 // snapshot durable before polling; losing it would orphan every device session
 // learned during this process on the next restart.
@@ -2663,7 +4254,6 @@ if (restored) log("BOT_STATE_RESTORED", {
   owed: restoredOwed,
   ...(restoredUnauthorized.size ? { unauthorized: restoredUnauthorized.size } : {}),
 });
-for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { void gracefulShutdown(0); });
 
 // ---------- subscription ingress (push) ----------
 // Statements arrive by subscription; the poll loop drops to a slow
@@ -2695,9 +4285,17 @@ if ((env.BOT_SUBSCRIBE ?? "1") !== "0") {
       const data = typeof st.data === "string" ? hexToBytes(st.data) : st.data;
       return bytesToHex(data).includes(bytesToHex(enc.encode(hb.id)));
     },
-    recover: () => resubscribe(true),
+    // A socket reconnect leaves every old subscription silently dead (no
+    // error, no pages). Recovery must replace the health subscription too, or
+    // every later heartbeat is missed while the groups keep receiving.
+    // recover must not throw: the supervisor would stay "in recovery" forever.
+    recover: () => {
+      try { supervisor.reconnect(); }
+      catch (e) { log("BOT_SUBSCRIBE_HEALTH_FAILED", { error: String(e?.message ?? e) }); }
+      resubscribe(true);
+    },
     emit: ({ event, ...extra }) => log(event, extra),
-    heartbeatIntervalMs: numberEnv("BOT_HEARTBEAT_MS", 30_000, { min: 1000, max: 86_400_000 }),
+    heartbeatIntervalMs: numberEnv("BOT_HEARTBEAT_MS", 120_000, { min: 1000, max: 86_400_000 }),
   });
   // Keep subscription groups aligned with the current watch set (day rollover,
   // new peers/devices): chunked matchAny groups, replaced only when their
@@ -2708,9 +4306,14 @@ if ((env.BOT_SUBSCRIBE ?? "1") !== "0") {
     for (let i = 0; i < openerTopics.length; i += TOPIC_BATCH) {
       desired.set(`openers-${i / TOPIC_BATCH}`, openerTopics.slice(i, i + TOPIC_BATCH));
     }
-    const sessionTopics = [...buildWatch().values()].filter((w) => w.kind === "session").map((w) => w.topic);
+    const watchNow = [...buildWatch().values()];
+    const sessionTopics = watchNow.filter((w) => w.kind === "session").map((w) => w.topic);
     for (let i = 0; i < sessionTopics.length; i += TOPIC_BATCH) {
       desired.set(`sessions-${i / TOPIC_BATCH}`, sessionTopics.slice(i, i + TOPIC_BATCH));
+    }
+    const groupTopics = watchNow.filter((w) => w.kind === "group").map((w) => w.topic);
+    for (let i = 0; i < groupTopics.length; i += TOPIC_BATCH) {
+      desired.set(`groups2-${i / TOPIC_BATCH}`, groupTopics.slice(i, i + TOPIC_BATCH));
     }
     for (const id of [...groupKeys.keys()]) {
       if (!desired.has(id)) { supervisor.unsubscribeGroup(id); groupKeys.delete(id); }
@@ -2726,7 +4329,9 @@ if ((env.BOT_SUBSCRIBE ?? "1") !== "0") {
   supervisor.start();
   resubscribe(true);
   ingress = { supervisor, resubscribe };
-  log("BOT_SUBSCRIBED", { heartbeatMs: numberEnv("BOT_HEARTBEAT_MS", 30_000, { min: 1000, max: 86_400_000 }) });
+  flip?.start();
+  dao?.start();
+  log("BOT_SUBSCRIBED", { heartbeatMs: numberEnv("BOT_HEARTBEAT_MS", 120_000, { min: 1000, max: 86_400_000 }) });
 }
 
 // Greet mode: open the chat with each allowlisted owner we've never talked to.
@@ -2783,6 +4388,8 @@ const ingressHealthy = () => {
 
 for (;;) {
   try { await pollOnce(); } catch (error) { log("BOT_POLL_ERROR", { error: error instanceof Error ? error.message : String(error) }); }
+  // 0011 timers: old keys erased after 14 days; an admin bot rotates at 7.
+  try { await groupsV2.tick(); await groupAdmin.tick(); } catch (error) { log("BOT_GROUP2_TICK_FAILED", { error: String(error?.message ?? error) }); }
   ingress?.resubscribe(); // day rollover / watch-set changes
   // Back off on a sustained outage so we don't hammer a recovering node with the
   // full topic fan-out every tick; normal cadence resumes on the first success.

@@ -824,7 +824,7 @@ function decodeAttachmentsAt(bytes, offset, budget) {
   return scaleDecodeArrayAt(
     bytes,
     offset,
-    decodeFileVariantAt,
+    (data, itemOffset) => decodeFileVariantAt(data, itemOffset, budget),
     MAX_ATTACHMENTS_PER_MESSAGE,
     "attachments",
     budget,
@@ -832,11 +832,13 @@ function decodeAttachmentsAt(bytes, offset, budget) {
 }
 
 // Attachment layout mirrors the mobile app's FileVariant (ChatRichRemoteContent
-// .swift). Unknown enum tags throw on purpose: the per-message try/catch in
-// decodeOpaqueMessageAt turns the message undecodable without hurting the batch.
-function decodeFileVariantAt(bytes, offset) {
+// .swift), plus spec 0014's `bulletin` (index 1). Unknown enum tags throw on
+// purpose: the per-message try/catch in decodeOpaqueMessageAt turns the
+// message undecodable without hurting the batch.
+function decodeFileVariantAt(bytes, offset, budget) {
   const variantTag = bytes[offset];
-  if (variantTag !== 0) {
+  if (variantTag === FILE_VARIANTS.bulletin) return decodeBulletinFileAt(bytes, offset + 1, budget);
+  if (variantTag !== FILE_VARIANTS.p2pMixnet) {
     throw new Error(`Unsupported FileVariant tag ${variantTag} at ${offset}`);
   }
   const identifier = scaleDecodeBytesAt(bytes, offset + 1, 32, "attachment identifier");
@@ -927,6 +929,7 @@ export function encodeOpaqueTextMessage({ messageId = makeAppUuid(), timestamp =
 // this encoder strict: a malformed outgoing attachment would be encrypted and
 // accepted by the statement store but become unreadable to the recipient.
 function encodeFileVariant(attachment) {
+  if (attachment?.kind === "bulletinFile") return concatBytes(Uint8Array.of(FILE_VARIANTS.bulletin), encodeBulletinFile(attachment));
   const identifier = attachment?.identifier;
   const claimTicket = attachment?.claimTicket;
   if (!(identifier instanceof Uint8Array) || identifier.length !== 32) {
@@ -990,10 +993,22 @@ function encodeRichText(text, attachments = null) {
   if (attachments != null && (!Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS_PER_MESSAGE)) {
     throw new Error("outgoing attachments exceed maximum");
   }
-  return concatBytes(
+  // Spec 0014: the whole message must decode on every receiving device, so
+  // one RichText never mixes the HOP and Bulletin rails.
+  const bulletinItems = (attachments ?? []).filter((a) => a?.kind === "bulletinFile").length;
+  if (bulletinItems > 0 && bulletinItems !== attachments.length) throw new Error("a rich text never mixes p2pMixnet and bulletin files");
+  if (bulletinItems > ATTACHMENT_LIMITS.items) throw new Error(`a rich text carries at most ${ATTACHMENT_LIMITS.items} bulletin files`);
+  if (bulletinItems > 0 && text != null && textEncoder.encode(text).length > ATTACHMENT_LIMITS.captionBytes) {
+    throw new Error(`a bulletin file caption is at most ${ATTACHMENT_LIMITS.captionBytes} bytes`);
+  }
+  const encoded = concatBytes(
     scaleEncodeOption(text == null ? null : scaleEncodeString(text)),
     scaleEncodeOption(attachments == null ? null : scaleEncodeArray(attachments.map(encodeFileVariant))),
   );
+  if (bulletinItems > 0 && encoded.length > ATTACHMENT_LIMITS.contentBytes) {
+    throw new Error(`rich text content is ${encoded.length} bytes; the limit is ${ATTACHMENT_LIMITS.contentBytes}`);
+  }
+  return encoded;
 }
 
 export function encodeOpaqueRichTextMessage({
@@ -1054,6 +1069,995 @@ export function encodeOpaqueEditedMessage({
     timestamp,
     content: concatBytes(Uint8Array.of(12), scaleEncodeString(targetMessageId), encodeRichText(text)),
   });
+}
+
+// RFC-0003 message deletion: DeletedContent { messageId: UUID } — the
+// sender's own message being retracted. The RFC text claims index 20, but 20
+// is DeviceChatAccepted (mds.md; @novasamatech/host-chat) and 19 is reserved
+// for RFC-0002. The RFC's own rule (Unresolved Question 6: "whatever is next
+// free at merge time") gives 21. Change it here only, if the spec settles on
+// another number.
+export const DELETED_CONTENT_KIND = 21;
+
+export function encodeOpaqueDeletedMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  targetMessageId,
+}) {
+  if (typeof targetMessageId !== "string" || targetMessageId.length === 0) {
+    throw new Error("deletion needs a target message id");
+  }
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(Uint8Array.of(DELETED_CONTENT_KIND), scaleEncodeString(targetMessageId)),
+  });
+}
+
+// Spec 0006 buttons (polkadot-chat-desktop docs/spec/0006-buttons.md).
+// Provisional kinds from the desktop spec set (kinds.md, range 240-249):
+//   buttons(ButtonsContent)         -> 242
+//   buttonPress(ButtonPressContent) -> 243
+// ButtonsContent { text: String, rows: Vec<Vec<Button>>, oneShot: bool }
+// Button { label: String, action: Action }
+// Action { command(String)=0 | callback(Bytes)=1 | url(String)=2 | tx(Bytes)=3 }
+// ButtonPressContent { messageId: String, row: u8, index: u8, payload: Bytes }
+// An action is one of { command }, { callback: Uint8Array }, { url },
+// { tx: Uint8Array | TxIntent }; on decode `tx` stays bytes (decodeTxIntent
+// gives the spec 0007 shape).
+export const BUTTONS_CONTENT_KIND = 242;
+export const BUTTON_PRESS_CONTENT_KIND = 243;
+export const BUTTONS_MAX_ROWS = 8;
+export const BUTTONS_MAX_PER_ROW = 4;
+export const BUTTON_LABEL_MAX_CHARS = 40;
+export const BUTTON_PAYLOAD_MAX_BYTES = 256;
+const BUTTON_LABEL_MAX_BYTES = BUTTON_LABEL_MAX_CHARS * 4;
+const BUTTON_ACTIONS = ["command", "callback", "url", "tx"];
+
+function encodeButtonAction(action) {
+  const keys = Object.keys(action ?? {});
+  const tag = BUTTON_ACTIONS.indexOf(keys[0]);
+  if (keys.length !== 1 || tag < 0) throw new Error("button action must be one of command, callback, url, tx");
+  const value = action[keys[0]];
+  if (tag === 0 || tag === 2) {
+    if (typeof value !== "string" || value.length === 0) throw new Error(`button ${keys[0]} must be a non-empty string`);
+    return concatBytes(Uint8Array.of(tag), scaleEncodeString(value));
+  }
+  // Spec 0007: a tx action may be given as a TxIntent object; it goes out as its SCALE bytes.
+  if (tag === 3 && !(value instanceof Uint8Array)) return concatBytes(Uint8Array.of(tag), scaleEncodeBytes(encodeTxIntent(value)));
+  if (!(value instanceof Uint8Array)) throw new Error(`button ${keys[0]} must be bytes`);
+  if (tag === 1 && value.length > BUTTON_PAYLOAD_MAX_BYTES) throw new Error(`button callback exceeds ${BUTTON_PAYLOAD_MAX_BYTES} bytes`);
+  return concatBytes(Uint8Array.of(tag), scaleEncodeBytes(value));
+}
+
+export function encodeOpaqueButtonsMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  text,
+  rows,
+  oneShot = false,
+}) {
+  if (typeof text !== "string") throw new Error("buttons message needs text");
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > BUTTONS_MAX_ROWS) {
+    throw new Error(`buttons message needs 1 to ${BUTTONS_MAX_ROWS} rows`);
+  }
+  const encodedRows = rows.map((row) => {
+    if (!Array.isArray(row) || row.length === 0 || row.length > BUTTONS_MAX_PER_ROW) {
+      throw new Error(`a button row needs 1 to ${BUTTONS_MAX_PER_ROW} buttons`);
+    }
+    return scaleEncodeArray(row.map(({ label, action }) => {
+      if (typeof label !== "string" || label.length === 0 || [...label].length > BUTTON_LABEL_MAX_CHARS) {
+        throw new Error(`a button label needs 1 to ${BUTTON_LABEL_MAX_CHARS} characters`);
+      }
+      return concatBytes(scaleEncodeString(label), encodeButtonAction(action));
+    }));
+  });
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(BUTTONS_CONTENT_KIND),
+      scaleEncodeString(text),
+      scaleEncodeArray(encodedRows),
+      Uint8Array.of(oneShot ? 1 : 0),
+    ),
+  });
+}
+
+export function encodeOpaqueButtonPressMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  targetMessageId,
+  row,
+  index,
+  payload = new Uint8Array(0),
+}) {
+  if (typeof targetMessageId !== "string" || targetMessageId.length === 0) {
+    throw new Error("button press needs the buttons message id");
+  }
+  for (const [name, value] of [["row", row], ["index", index]]) {
+    if (!Number.isInteger(value) || value < 0 || value > 255) throw new Error(`button press ${name} must be a u8`);
+  }
+  if (!(payload instanceof Uint8Array) || payload.length > BUTTON_PAYLOAD_MAX_BYTES) {
+    throw new Error(`button press payload must be at most ${BUTTON_PAYLOAD_MAX_BYTES} bytes`);
+  }
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(BUTTON_PRESS_CONTENT_KIND),
+      scaleEncodeString(targetMessageId),
+      Uint8Array.of(row, index),
+      scaleEncodeBytes(payload),
+    ),
+  });
+}
+
+// Spec 0005 typing and seen (polkadot-chat-desktop docs/spec/0005-typing-and-seen.md).
+// Provisional kinds from the desktop spec set (kinds.md, range 240-249):
+//   typing(TypingContent) -> 240   TypingContent { until: u64, kind: u8 }
+//   seen(SeenContent)     -> 241   SeenContent { upTo: String, at: u64 }
+// Both are ephemeral: never stored, never answered, never shown as a bubble.
+export const TYPING_CONTENT_KIND = 240;
+export const SEEN_CONTENT_KIND = 241;
+export const TYPING_KINDS = Object.freeze({ composing: 0, working: 1, stopped: 2 });
+
+const assertU64 = (value, name) => {
+  const big = typeof value === "bigint" ? value : Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (big == null || big < 0n || big >= 1n << 64n) throw new Error(`${name} must be a u64`);
+  return big;
+};
+
+export function encodeOpaqueTypingMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  until,
+  kind,
+}) {
+  if (!Object.values(TYPING_KINDS).includes(kind)) throw new Error("typing kind must be 0 (composing), 1 (working) or 2 (stopped)");
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(TYPING_CONTENT_KIND),
+      scaleEncodeUInt64(assertU64(until, "typing until")),
+      Uint8Array.of(kind),
+    ),
+  });
+}
+
+export function encodeOpaqueSeenMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  upTo,
+  at,
+}) {
+  if (typeof upTo !== "string" || upTo.length === 0) throw new Error("seen needs the upTo message id");
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(SEEN_CONTENT_KIND),
+      scaleEncodeString(upTo),
+      scaleEncodeUInt64(assertU64(at, "seen at")),
+    ),
+  });
+}
+
+// Spec 0008 bot info (polkadot-chat-desktop docs/spec/0008-bot-info.md).
+// Provisional kind from the desktop spec set (kinds.md, range 240-249):
+//   botInfo(BotInfo) -> 244
+// BotInfo { kind: u8, name: String, description: String, greeting: String,
+//           commands: Vec<Command>, version: u16 LE,
+//           balance: Option<BalanceHint> }            (v2, appended)
+// Command { name: String (no slash), description: String }
+// BalanceHint { chainId: String, contract: Bytes (20), selector: Bytes (4),
+//               decimals: u8, unit: String, perReply: Option<u128 LE>,
+//               label: String (<= 40),
+//               pending: Option<u128 LE> }             (v3, appended)
+// kind: 0 bot (automated), 1 agent (AI acting for a person), 2 person-operated.
+// Limits are in characters, as the spec states them.
+// v2 compatibility: a v1 encoder ends after `version`, so the decoder reads
+// the end of the message there as balance = None. This encoder writes
+// nothing after `version` when there is no hint, so a document without one
+// keeps its v1 bytes (vectors-0008 still holds); with a hint it writes
+// Some (0x01) + the hint. A 0x00 byte there also decodes as None.
+// v3 (vectors-0008c): `pending` is the amount (in the balance's unit) the bot
+// has metered but not yet charged. A hint that ends after `label` (every v2
+// encoder) decodes with pending = null (0); this encoder writes nothing after
+// `label` when pending is null, so a v2 hint keeps its v2 bytes. It is the
+// last byte of the message, so the pca v2 decoder never read past `label`.
+export const BOT_INFO_CONTENT_KIND = 244;
+export const BOT_INFO_KINDS = Object.freeze({ bot: 0, agent: 1, service: 2 });
+export const BOT_INFO_LIMITS = Object.freeze({ name: 40, description: 280, greeting: 280, commands: 32, commandName: 32, commandDescription: 80, balanceLabel: 40, balanceUnit: 16 });
+// Decode bounds in bytes: a character is at most 4 UTF-8 bytes.
+const BOT_INFO_MAX_BYTES = Object.fromEntries(Object.entries(BOT_INFO_LIMITS).map(([k, v]) => [k, v * 4]));
+const BALANCE_CHAIN_ID_MAX_BYTES = 256;
+
+const botInfoString = (value, max, name, { empty = true } = {}) => {
+  if (typeof value !== "string" || (!empty && value.length === 0) || [...value].length > max) {
+    throw new Error(`bot info ${name} needs ${empty ? 0 : 1} to ${max} characters`);
+  }
+  return scaleEncodeString(value);
+};
+
+export function encodeOpaqueBotInfoMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  kind,
+  name,
+  description = "",
+  greeting = "",
+  commands = [],
+  version,
+  balance = null,
+}) {
+  if (!Object.values(BOT_INFO_KINDS).includes(kind)) throw new Error("bot info kind must be 0 (bot), 1 (agent) or 2 (service)");
+  if (!Number.isInteger(version) || version < 0 || version > 0xffff) throw new Error("bot info version must be a u16");
+  if (!Array.isArray(commands) || commands.length > BOT_INFO_LIMITS.commands) {
+    throw new Error(`bot info needs at most ${BOT_INFO_LIMITS.commands} commands`);
+  }
+  const L = BOT_INFO_LIMITS;
+  const encodedCommands = commands.map((c) => {
+    if (typeof c?.name === "string" && (c.name.startsWith("/") || /\s/.test(c.name))) {
+      throw new Error("bot info command name has no slash and no spaces");
+    }
+    return concatBytes(
+      botInfoString(c?.name, L.commandName, "command name", { empty: false }),
+      botInfoString(c?.description, L.commandDescription, "command description"),
+    );
+  });
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(BOT_INFO_CONTENT_KIND, kind),
+      botInfoString(name, L.name, "name", { empty: false }),
+      botInfoString(description, L.description, "description"),
+      botInfoString(greeting, L.greeting, "greeting"),
+      scaleEncodeArray(encodedCommands),
+      Uint8Array.of(version & 0xff, version >> 8),
+      balance == null ? new Uint8Array(0) : scaleEncodeOption(encodeBalanceHint(balance)),
+    ),
+  });
+}
+
+function encodeBalanceHint({ chainId, contract, selector, decimals, unit, perReply = null, label, pending = null }) {
+  const L = BOT_INFO_LIMITS;
+  const contractBytes = toBytes(contract, "bot info balance contract");
+  if (contractBytes.length !== 20) throw new Error("bot info balance contract must be 20 bytes");
+  const selectorBytes = toBytes(selector, "bot info balance selector");
+  if (selectorBytes.length !== 4) throw new Error("bot info balance selector must be 4 bytes");
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) throw new Error("bot info balance decimals must be a u8");
+  return concatBytes(
+    botInfoString(chainId, BALANCE_CHAIN_ID_MAX_BYTES, "balance chainId", { empty: false }),
+    scaleEncodeBytes(contractBytes),
+    scaleEncodeBytes(selectorBytes),
+    Uint8Array.of(decimals),
+    botInfoString(unit, L.balanceUnit, "balance unit", { empty: false }),
+    scaleEncodeOption(perReply == null ? null : scaleEncodeUInt128(assertU128(perReply, "bot info balance perReply"))),
+    botInfoString(label, L.balanceLabel, "balance label", { empty: false }),
+    pending == null ? new Uint8Array(0) : scaleEncodeOption(scaleEncodeUInt128(assertU128(pending, "bot info balance pending"))),
+  );
+}
+
+function decodeBalanceHintAt(bytes, offset) {
+  const B = BOT_INFO_MAX_BYTES;
+  const chainId = scaleDecodeStringAt(bytes, offset, BALANCE_CHAIN_ID_MAX_BYTES, "bot info balance chainId");
+  const contract = scaleDecodeBytesAt(bytes, chainId.offset, 20, "bot info balance contract");
+  if (contract.value.length !== 20) throw new Error("bot info balance contract must be 20 bytes");
+  const selector = scaleDecodeBytesAt(bytes, contract.offset, 4, "bot info balance selector");
+  if (selector.value.length !== 4) throw new Error("bot info balance selector must be 4 bytes");
+  const decimals = fixedBytesAt(bytes, selector.offset, 1, "bot info balance decimals");
+  const unit = scaleDecodeStringAt(bytes, decimals.offset, B.balanceUnit, "bot info balance unit");
+  const perReply = scaleDecodeOptionAt(bytes, unit.offset, scaleDecodeUInt128At);
+  const label = scaleDecodeStringAt(bytes, perReply.offset, B.balanceLabel, "bot info balance label");
+  // v3: a v2 hint ends at `label` (pending = null).
+  const pending = label.offset === bytes.length
+    ? { value: null, offset: label.offset }
+    : scaleDecodeOptionAt(bytes, label.offset, scaleDecodeUInt128At);
+  return {
+    value: {
+      chainId: chainId.value,
+      contract: contract.value,
+      selector: selector.value,
+      decimals: decimals.value[0],
+      unit: unit.value,
+      perReply: perReply.value,
+      label: label.value,
+      pending: pending.value,
+    },
+    offset: pending.offset,
+  };
+}
+
+// Spec 0007 transactions (polkadot-chat-desktop docs/spec/0007-transactions.md).
+// TxIntent is the SCALE payload inside Action tag 3 (`tx(Bytes)`) of spec 0006;
+// the buttons codec keeps it opaque, these two functions give it its shape.
+// TxIntent { version: u8 (1), chainId: String, calls: Vec<Call> (1..8),
+//            display: Display, dryRunRequired: bool, expiresAt: u64 }
+// Call { kind: u8 (0 raw call, 1 Revive), to: Option<Bytes>, data: Bytes (<= 16 KiB),
+//        value: u128, gasRefTime: Option<u64>, gasProofSize: Option<u64>,
+//        storageDepositLimit: Option<u128> }
+// Display { title: String (<= 60), description: String (<= 280),
+//           amount: Option<String>, asset: Option<String> }
+// Provisional kind from the desktop spec set (kinds.md, range 240-249):
+//   transactionReference(TransactionReference) -> 245
+// TransactionReference { chainId: String, hash: Bytes, status: u8
+//   (0 submitted, 1 in block, 2 finalized, 3 failed), block: Option<u32>,
+//   note: String (<= 140), intentMessageId: Option<String> }
+// u128 and u64 are fixed-width little-endian (not compact). Values are bigint.
+export const TX_INTENT_VERSION = 1;
+export const TX_CALL_KINDS = Object.freeze({ raw: 0, revive: 1 });
+export const TX_INTENT_LIMITS = Object.freeze({ calls: 8, dataBytes: 16 * 1024, title: 60, description: 280 });
+export const TRANSACTION_REFERENCE_CONTENT_KIND = 245;
+export const TX_STATUS = Object.freeze({ submitted: 0, inBlock: 1, finalized: 2, failed: 3 });
+export const TX_NOTE_MAX_CHARS = 140;
+const TX_SHORT_STRING_MAX_BYTES = 256; // chainId, amount, asset: no spec limit, bounded on decode
+const TX_HASH_MAX_BYTES = 64;
+
+const txString = (value, max, name, { empty = true } = {}) => {
+  if (typeof value !== "string" || (!empty && value.length === 0) || [...value].length > max) {
+    throw new Error(`${name} needs ${empty ? 0 : 1} to ${max} characters`);
+  }
+  return scaleEncodeString(value);
+};
+const assertU128 = (value, name) => {
+  const big = typeof value === "bigint" ? value : (typeof value === "string" && /^\d+$/.test(value)) || Number.isSafeInteger(value) ? BigInt(value) : null;
+  if (big == null || big < 0n || big >= 1n << 128n) throw new Error(`${name} must be a u128`);
+  return big;
+};
+const optionOf = (value, encode) => scaleEncodeOption(value == null ? null : encode(value));
+const toBytes = (value, name) => {
+  if (value instanceof Uint8Array) return value;
+  if (typeof value === "string" && /^0x([0-9a-fA-F]{2})*$/.test(value)) return hexToBytes(value.slice(2));
+  throw new Error(`${name} must be bytes or 0x hex`);
+};
+const scaleDecodeUInt128At = (bytes, offset) => {
+  if (offset + 16 > bytes.length) throw new Error(`SCALE u128 exceeds buffer at ${offset}`);
+  let value = 0n;
+  for (let index = 15; index >= 0; index -= 1) value = (value << 8n) | BigInt(bytes[offset + index]);
+  return { value, offset: offset + 16 };
+};
+const boolAt = (bytes, offset, label) => {
+  const b = bytes[offset];
+  if (b !== 0 && b !== 1) throw new Error(`invalid ${label} byte ${b}`);
+  return { value: b === 1, offset: offset + 1 };
+};
+
+/** A TxIntent object -> its SCALE bytes (the payload of a `tx` button action). */
+export function encodeTxIntent({ version = TX_INTENT_VERSION, chainId, calls, display, dryRunRequired = true, expiresAt }) {
+  if (version !== TX_INTENT_VERSION) throw new Error(`tx intent version must be ${TX_INTENT_VERSION}`);
+  if (dryRunRequired !== true) throw new Error("tx intent dryRunRequired must be true in v1");
+  if (!Array.isArray(calls) || calls.length === 0 || calls.length > TX_INTENT_LIMITS.calls) {
+    throw new Error(`tx intent needs 1 to ${TX_INTENT_LIMITS.calls} calls`);
+  }
+  const encodedCalls = calls.map((call) => {
+    if (!Object.values(TX_CALL_KINDS).includes(call?.kind)) throw new Error("tx call kind must be 0 (raw) or 1 (revive)");
+    const to = call.to == null ? null : toBytes(call.to, "tx call to");
+    if (call.kind === TX_CALL_KINDS.revive && to?.length !== 20) throw new Error("a revive tx call needs a 20-byte to");
+    const data = toBytes(call.data, "tx call data");
+    if (data.length > TX_INTENT_LIMITS.dataBytes) throw new Error(`tx call data exceeds ${TX_INTENT_LIMITS.dataBytes} bytes`);
+    const gasFields = [call.gasRefTime, call.gasProofSize, call.storageDepositLimit];
+    if (call.kind === TX_CALL_KINDS.raw && gasFields.some((v) => v != null)) throw new Error("gas fields are for revive calls only");
+    return concatBytes(
+      Uint8Array.of(call.kind),
+      optionOf(to, scaleEncodeBytes),
+      scaleEncodeBytes(data),
+      scaleEncodeUInt128(assertU128(call.value ?? 0n, "tx call value")),
+      optionOf(call.gasRefTime, (v) => scaleEncodeUInt64(assertU64(typeof v === "string" ? BigInt(v) : v, "tx gasRefTime"))),
+      optionOf(call.gasProofSize, (v) => scaleEncodeUInt64(assertU64(typeof v === "string" ? BigInt(v) : v, "tx gasProofSize"))),
+      optionOf(call.storageDepositLimit, (v) => scaleEncodeUInt128(assertU128(v, "tx storageDepositLimit"))),
+    );
+  });
+  const L = TX_INTENT_LIMITS;
+  return concatBytes(
+    Uint8Array.of(version),
+    txString(chainId, TX_SHORT_STRING_MAX_BYTES, "tx chainId", { empty: false }),
+    scaleEncodeArray(encodedCalls),
+    txString(display?.title, L.title, "tx display title", { empty: false }),
+    txString(display?.description ?? "", L.description, "tx display description"),
+    optionOf(display?.amount, (v) => txString(v, TX_SHORT_STRING_MAX_BYTES, "tx display amount")),
+    optionOf(display?.asset, (v) => txString(v, TX_SHORT_STRING_MAX_BYTES, "tx display asset")),
+    Uint8Array.of(1),
+    scaleEncodeUInt64(assertU64(expiresAt, "tx expiresAt")),
+  );
+}
+
+/** SCALE bytes of a `tx` action -> the TxIntent (u64/u128 as bigint, bytes as Uint8Array). Throws on anything malformed. */
+export function decodeTxIntent(bytes) {
+  const version = fixedBytesAt(bytes, 0, 1, "tx intent version");
+  if (version.value[0] !== TX_INTENT_VERSION) throw new Error(`unknown tx intent version ${version.value[0]}`);
+  const chainId = scaleDecodeStringAt(bytes, version.offset, TX_SHORT_STRING_MAX_BYTES, "tx chainId");
+  const optU64 = (b, at) => scaleDecodeOptionAt(b, at, scaleDecodeUInt64At);
+  const calls = scaleDecodeArrayAt(bytes, chainId.offset, (b, at) => {
+    const kind = fixedBytesAt(b, at, 1, "tx call kind");
+    if (!Object.values(TX_CALL_KINDS).includes(kind.value[0])) throw new Error(`unknown tx call kind ${kind.value[0]}`);
+    const to = scaleDecodeOptionAt(b, kind.offset, (bb, o) => scaleDecodeBytesAt(bb, o, 32, "tx call to"));
+    const data = scaleDecodeBytesAt(b, to.offset, TX_INTENT_LIMITS.dataBytes, "tx call data");
+    const value = scaleDecodeUInt128At(b, data.offset);
+    const gasRefTime = optU64(b, value.offset);
+    const gasProofSize = optU64(b, gasRefTime.offset);
+    const storageDepositLimit = scaleDecodeOptionAt(b, gasProofSize.offset, scaleDecodeUInt128At);
+    return {
+      value: {
+        kind: kind.value[0], to: to.value, data: data.value, value: value.value,
+        gasRefTime: gasRefTime.value, gasProofSize: gasProofSize.value, storageDepositLimit: storageDepositLimit.value,
+      },
+      offset: storageDepositLimit.offset,
+    };
+  }, TX_INTENT_LIMITS.calls, "tx calls");
+  if (calls.value.length === 0) throw new Error("tx intent has no calls");
+  const title = scaleDecodeStringAt(bytes, calls.offset, TX_INTENT_LIMITS.title * 4, "tx display title");
+  const description = scaleDecodeStringAt(bytes, title.offset, TX_INTENT_LIMITS.description * 4, "tx display description");
+  const optString = (b, at) => scaleDecodeStringAt(b, at, TX_SHORT_STRING_MAX_BYTES, "tx display string");
+  const amount = scaleDecodeOptionAt(bytes, description.offset, optString);
+  const asset = scaleDecodeOptionAt(bytes, amount.offset, optString);
+  const dryRunRequired = boolAt(bytes, asset.offset, "tx dryRunRequired");
+  const expiresAt = scaleDecodeUInt64At(bytes, dryRunRequired.offset);
+  if (expiresAt.offset !== bytes.length) throw new Error("trailing bytes after tx intent");
+  return {
+    version: version.value[0],
+    chainId: chainId.value,
+    calls: calls.value,
+    display: { title: title.value, description: description.value, amount: amount.value, asset: asset.value },
+    dryRunRequired: dryRunRequired.value,
+    expiresAt: expiresAt.value,
+  };
+}
+
+export function encodeOpaqueTransactionReferenceMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  chainId,
+  hash,
+  status,
+  block = null,
+  note = "",
+  intentMessageId = null,
+}) {
+  if (!Object.values(TX_STATUS).includes(status)) throw new Error("transaction reference status must be 0 to 3");
+  const hashBytes = toBytes(hash, "transaction reference hash");
+  if (hashBytes.length === 0 || hashBytes.length > TX_HASH_MAX_BYTES) throw new Error(`transaction reference hash needs 1 to ${TX_HASH_MAX_BYTES} bytes`);
+  if (intentMessageId != null && (typeof intentMessageId !== "string" || intentMessageId.length === 0)) {
+    throw new Error("transaction reference intentMessageId must be a non-empty string");
+  }
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(TRANSACTION_REFERENCE_CONTENT_KIND),
+      txString(chainId, TX_SHORT_STRING_MAX_BYTES, "transaction reference chainId", { empty: false }),
+      scaleEncodeBytes(hashBytes),
+      Uint8Array.of(status),
+      optionOf(block, scaleEncodeUInt32),
+      txString(note, TX_NOTE_MAX_CHARS, "transaction reference note"),
+      optionOf(intentMessageId, scaleEncodeString),
+    ),
+  });
+}
+
+// Spec 0009 fan-out groups (polkadot-chat-desktop docs/spec/0009-groups.md).
+// Provisional kinds from the desktop spec set (kinds.md):
+//   groupInfo(GroupInfo)       -> 246
+//   groupMessage(GroupMessage) -> 247
+//   groupLeave(GroupLeave)     -> 248
+// GroupInfo { groupId: String (UUID), name: String (<= 60), admin: [u8; 32],
+//             members: Vec<Member> (<= 16), version: u32 LE, createdAt: u64 LE }
+// Member { account: [u8; 32], username: String, joinedAt: u64 LE }
+// GroupMessage { groupId: String, infoVersion: u32 LE, seq: u64 LE,
+//                content: MessageContent }   // inline: kind byte + body, to the end
+// GroupLeave { groupId: String }
+// `content` is any non-group kind; a nested group kind is refused both ways.
+// The encoder takes the inner message as an opaque message from any encoder
+// here and keeps only its content (its envelope id and timestamp are dropped:
+// the group message's envelope is the one that counts).
+export const GROUP_INFO_CONTENT_KIND = 246;
+export const GROUP_MESSAGE_CONTENT_KIND = 247;
+export const GROUP_LEAVE_CONTENT_KIND = 248;
+export const GROUP_LIMITS = Object.freeze({ name: 60, members: 16, username: 64 });
+const GROUP_KINDS = [GROUP_INFO_CONTENT_KIND, GROUP_MESSAGE_CONTENT_KIND, GROUP_LEAVE_CONTENT_KIND];
+const GROUP_USERNAME_MAX_BYTES = GROUP_LIMITS.username * 4;
+
+const groupIdString = (groupId) => {
+  if (typeof groupId !== "string" || groupId.length === 0 || textEncoder.encode(groupId).length > MAX_ID_BYTES) {
+    throw new Error(`group id needs 1 to ${MAX_ID_BYTES} bytes`);
+  }
+  return scaleEncodeString(groupId);
+};
+const accountIdBytes = (value, name) => {
+  const bytes = typeof value === "string" ? hexToBytes(normalizeHex(value)) : value;
+  if (!(bytes instanceof Uint8Array) || bytes.length !== 32) throw new Error(`${name} must be a 32-byte account id`);
+  return bytes;
+};
+
+// The content of an opaque message (compact length + remote message): the
+// bytes after messageId, timestamp and the version byte.
+export function opaqueMessageContent(opaque) {
+  const remote = scaleDecodeBytesAt(opaque, 0, MAX_OPAQUE_MESSAGE_BYTES, "opaque message");
+  if (remote.offset !== opaque.length) throw new Error("opaque message has trailing bytes");
+  const id = decodeIdAt(remote.value, 0, "message id");
+  const versionAt = id.offset + 8;
+  if (remote.value[versionAt] !== 0) throw new Error("only version-0 content can be wrapped");
+  const content = remote.value.slice(versionAt + 1);
+  if (content.length === 0) throw new Error("message has no content");
+  return content;
+}
+
+export function encodeOpaqueGroupInfoMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  groupId,
+  name,
+  admin,
+  members,
+  version,
+  createdAt,
+}) {
+  if (typeof name !== "string" || name.length === 0 || [...name].length > GROUP_LIMITS.name) {
+    throw new Error(`group name needs 1 to ${GROUP_LIMITS.name} characters`);
+  }
+  if (!Array.isArray(members) || members.length === 0 || members.length > GROUP_LIMITS.members) {
+    throw new Error(`a group needs 1 to ${GROUP_LIMITS.members} members`);
+  }
+  if (!Number.isInteger(version) || version < 0 || version > 0xffff_ffff) throw new Error("group version must be a u32");
+  const encodedMembers = members.map((m) => {
+    if (typeof m?.username !== "string" || [...m.username].length > GROUP_LIMITS.username) {
+      throw new Error(`a member username needs at most ${GROUP_LIMITS.username} characters`);
+    }
+    return concatBytes(
+      accountIdBytes(m.account, "member account"),
+      scaleEncodeString(m.username),
+      scaleEncodeUInt64(assertU64(m.joinedAt, "member joinedAt")),
+    );
+  });
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(GROUP_INFO_CONTENT_KIND),
+      groupIdString(groupId),
+      scaleEncodeString(name),
+      accountIdBytes(admin, "group admin"),
+      scaleEncodeArray(encodedMembers),
+      scaleEncodeUInt32(version),
+      scaleEncodeUInt64(assertU64(createdAt, "group createdAt")),
+    ),
+  });
+}
+
+export function encodeOpaqueGroupMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  groupId,
+  infoVersion,
+  seq,
+  content, // an opaque message from any encoder here (a non-group kind)
+}) {
+  if (!Number.isInteger(infoVersion) || infoVersion < 0 || infoVersion > 0xffff_ffff) throw new Error("group infoVersion must be a u32");
+  if (!(content instanceof Uint8Array)) throw new Error("group message content must be an opaque message");
+  const inner = opaqueMessageContent(content);
+  if (GROUP_KINDS.includes(inner[0])) throw new Error("a group message cannot wrap a group kind");
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(
+      Uint8Array.of(GROUP_MESSAGE_CONTENT_KIND),
+      groupIdString(groupId),
+      scaleEncodeUInt32(infoVersion),
+      scaleEncodeUInt64(assertU64(seq, "group seq")),
+      inner,
+    ),
+  });
+}
+
+export function encodeOpaqueGroupLeaveMessage({
+  messageId = makeAppUuid(),
+  timestamp = chatTimestampNow(),
+  groupId,
+}) {
+  return encodeOpaqueRemoteMessage({
+    messageId,
+    timestamp,
+    content: concatBytes(Uint8Array.of(GROUP_LEAVE_CONTENT_KIND), groupIdString(groupId)),
+  });
+}
+
+// Spec 0011 private groups v2, pairwise control (desktop docs/spec/0011-groups-v2.md):
+//   groupControl(GroupControl) -> 249
+// GroupControl = enum {
+//   welcome { groupId: String, epoch: u32, epochKey: [u8; 32], stateVersion: u32, stateHash: [u8; 32] } = 0
+//   joinRequest { groupId: String, inviteId: [u8; 16], proof: [u8; 32], note: String (<= 140 chars) } = 1
+//   joinDecision { groupId: String, inviteId: [u8; 16], status: u8 (0 pending, 1 rejected) } = 2
+//   history { groupId: String, items: Vec<{ from: [u8; 32], message: opaque message }>, last: bool } = 3
+//   keyRequest { groupId: String, haveEpoch: u32 } = 4
+//   historyRequest { groupId: String, since: enum { messageId(String) = 0, timestamp(u64) = 1 }, limit: u8 } = 5
+// }
+// historyRequest is pca's proposal for the reviewer's "history on request"
+// (0011 names the request but its layout has no variant for it yet).
+// Group kinds (246-249) never ride inside a group carrier; that rule lives
+// in lib/groups-v2.mjs, which decodes the carrier.
+export const GROUP_CONTROL_CONTENT_KIND = 249;
+export const GROUP_CONTROL = Object.freeze({ welcome: 0, joinRequest: 1, joinDecision: 2, history: 3, keyRequest: 4, historyRequest: 5 });
+export const GROUP_CONTROL_LIMITS = Object.freeze({ noteBytes: 560, historyItems: 100, historyLimit: 100 });
+const fixedLength = (value, length, name) => {
+  const bytes = typeof value === "string" ? hexToBytes(normalizeHex(value)) : value;
+  if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new Error(`${name} must be ${length} bytes`);
+  return bytes;
+};
+const encodeGroupControlBody = (control) => {
+  const [variant] = Object.keys(control ?? {});
+  const c = control?.[variant];
+  const tag = GROUP_CONTROL[variant];
+  if (tag == null || c == null) throw new Error("groupControl needs one known variant");
+  const groupId = groupIdString(c.groupId);
+  let body;
+  if (variant === "welcome") {
+    body = concatBytes(groupId, scaleEncodeUInt32(c.epoch), fixedLength(c.epochKey, 32, "epochKey"),
+      scaleEncodeUInt32(c.stateVersion), fixedLength(c.stateHash, 32, "stateHash"));
+  } else if (variant === "joinRequest") {
+    const note = textEncoder.encode(c.note ?? "");
+    if (note.length > GROUP_CONTROL_LIMITS.noteBytes) throw new Error("join note is too long");
+    body = concatBytes(groupId, fixedLength(c.inviteId, 16, "inviteId"), fixedLength(c.proof, 32, "proof"), scaleEncodeBytes(note));
+  } else if (variant === "joinDecision") {
+    if (c.status !== 0 && c.status !== 1) throw new Error("join decision status must be 0 or 1");
+    body = concatBytes(groupId, fixedLength(c.inviteId, 16, "inviteId"), Uint8Array.of(c.status));
+  } else if (variant === "history") {
+    if (!Array.isArray(c.items) || c.items.length > GROUP_CONTROL_LIMITS.historyItems) throw new Error("history carries at most 100 items");
+    body = concatBytes(groupId, scaleEncodeArray(c.items.map((item) => {
+      if (!(item.message instanceof Uint8Array)) throw new Error("a history item needs an opaque message");
+      return concatBytes(accountIdBytes(item.from, "history item from"), item.message);
+    })), Uint8Array.of(c.last ? 1 : 0));
+  } else if (variant === "keyRequest") {
+    body = concatBytes(groupId, scaleEncodeUInt32(c.haveEpoch));
+  } else {
+    const since = c.since?.messageId != null
+      ? concatBytes(Uint8Array.of(0), scaleEncodeString(c.since.messageId))
+      : concatBytes(Uint8Array.of(1), scaleEncodeUInt64(assertU64(c.since?.timestamp ?? 0, "history since")));
+    const limit = c.limit ?? GROUP_CONTROL_LIMITS.historyLimit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > GROUP_CONTROL_LIMITS.historyLimit) throw new Error("history limit must be 1..=100");
+    body = concatBytes(groupId, since, Uint8Array.of(limit));
+  }
+  return concatBytes(Uint8Array.of(GROUP_CONTROL_CONTENT_KIND, tag), body);
+};
+export function encodeOpaqueGroupControlMessage({ messageId = makeAppUuid(), timestamp = chatTimestampNow(), control }) {
+  return encodeOpaqueRemoteMessage({ messageId, timestamp, content: encodeGroupControlBody(control) });
+}
+function decodeGroupControlAt(bytes, offset) {
+  const tag = bytes[offset];
+  const groupId = decodeIdAt(bytes, offset + 1, "group id");
+  let at = groupId.offset;
+  let value;
+  if (tag === GROUP_CONTROL.welcome) {
+    const epoch = scaleDecodeUInt32At(bytes, at);
+    const epochKey = fixedBytesAt(bytes, epoch.offset, 32, "epochKey");
+    const stateVersion = scaleDecodeUInt32At(bytes, epochKey.offset);
+    const stateHash = fixedBytesAt(bytes, stateVersion.offset, 32, "stateHash");
+    value = { welcome: { groupId: groupId.value, epoch: epoch.value, epochKey: epochKey.value, stateVersion: stateVersion.value, stateHash: stateHash.value } };
+    at = stateHash.offset;
+  } else if (tag === GROUP_CONTROL.joinRequest) {
+    const inviteId = fixedBytesAt(bytes, at, 16, "inviteId");
+    const proof = fixedBytesAt(bytes, inviteId.offset, 32, "proof");
+    const note = scaleDecodeStringAt(bytes, proof.offset, GROUP_CONTROL_LIMITS.noteBytes, "join note");
+    value = { joinRequest: { groupId: groupId.value, inviteId: inviteId.value, proof: proof.value, note: note.value } };
+    at = note.offset;
+  } else if (tag === GROUP_CONTROL.joinDecision) {
+    const inviteId = fixedBytesAt(bytes, at, 16, "inviteId");
+    const status = bytes[inviteId.offset];
+    if (status !== 0 && status !== 1) throw new Error(`unknown join decision status ${status}`);
+    value = { joinDecision: { groupId: groupId.value, inviteId: inviteId.value, status } };
+    at = inviteId.offset + 1;
+  } else if (tag === GROUP_CONTROL.history) {
+    const items = scaleDecodeArrayAt(bytes, at, (b, o) => {
+      const from = fixedBytesAt(b, o, 32, "history item from");
+      const message = scaleDecodeBytesAt(b, from.offset, MAX_OPAQUE_MESSAGE_BYTES, "history item message");
+      return { value: { from: from.value, fromHex: normalizeHex(bytesToHex(from.value)), message: b.slice(from.offset, message.offset) }, offset: message.offset };
+    }, GROUP_CONTROL_LIMITS.historyItems, "history items");
+    const last = bytes[items.offset];
+    if (last !== 0 && last !== 1) throw new Error("history last must be a bool");
+    value = { history: { groupId: groupId.value, items: items.value, last: last === 1 } };
+    at = items.offset + 1;
+  } else if (tag === GROUP_CONTROL.keyRequest) {
+    const haveEpoch = scaleDecodeUInt32At(bytes, at);
+    value = { keyRequest: { groupId: groupId.value, haveEpoch: haveEpoch.value } };
+    at = haveEpoch.offset;
+  } else if (tag === GROUP_CONTROL.historyRequest) {
+    const sinceTag = bytes[at];
+    let since;
+    if (sinceTag === 0) { const id = decodeIdAt(bytes, at + 1, "history since id"); since = { messageId: id.value }; at = id.offset; }
+    else if (sinceTag === 1) { const ts = scaleDecodeUInt64At(bytes, at + 1); since = { timestamp: Number(ts.value) }; at = ts.offset; }
+    else throw new Error(`unknown history since ${sinceTag}`);
+    const limit = bytes[at];
+    if (!(limit >= 1 && limit <= GROUP_CONTROL_LIMITS.historyLimit)) throw new Error("history limit must be 1..=100");
+    value = { historyRequest: { groupId: groupId.value, since, limit } };
+    at += 1;
+  } else {
+    throw new Error(`unknown groupControl variant ${tag}`);
+  }
+  if (at > bytes.length) throw new Error("groupControl exceeds buffer");
+  return { value, offset: at };
+}
+
+// Spec 0012 attachments on Bulletin (polkadot-chat-desktop
+// docs/spec/0012-attachments.md; bytes in docs/spec/vectors-0012.md).
+// Provisional kind:
+//   attachment(AttachmentContent) -> 250
+// AttachmentContent = { items: Vec<Attachment> (1..=4), caption: Option<String> }
+// Attachment = { mime: String, name: Option<String>, size: u64, media: Media,
+//   blurhash: Option<String>, thumbnail: Option<Vec<u8>>, key: [u8; 32],
+//   nonce: [u8; 12], chunkSize: u32, chunks: Vec<[u8; 32]> (1..=14),
+//   store: Store, expiresAt: u64 }
+// Media = enum { file = 0, image { width, height } = 1,
+//   video { width, height, durationMs } = 2, voice { durationMs, waveform: Vec<u8> } = 3 }
+// Store = enum { bulletin { genesis: [u8; 32], mirror: Option<String> } = 0 }
+// In JS: media = { kind: "file" | "image" | "video" | "voice", ...fields },
+// store = { kind: "bulletin", genesis, mirror }. The key is key material:
+// callers must never log it.
+export const ATTACHMENT_CONTENT_KIND = 250;
+export const ATTACHMENT_LIMITS = Object.freeze({
+  items: 4, captionBytes: 1024, mimeBytes: 64, nameBytes: 128, blurhashBytes: 64,
+  thumbnailBytes: 2048, chunks: 14, chunkSize: 2_000_000, waveform: 64,
+  size: 25 * 1024 * 1024, contentBytes: 3584,
+});
+export const ATTACHMENT_MEDIA = Object.freeze({ file: 0, image: 1, video: 2, voice: 3 });
+const boundedString = (value, maxBytes, name) => {
+  const bytes = textEncoder.encode(String(value));
+  if (bytes.length > maxBytes) throw new Error(`${name} is longer than ${maxBytes} bytes`);
+  return scaleEncodeBytes(bytes);
+};
+const optionalString = (value, maxBytes, name) => scaleEncodeOption(value == null ? null : boundedString(value, maxBytes, name));
+const encodeAttachmentMedia = (media) => {
+  const tag = ATTACHMENT_MEDIA[media?.kind];
+  if (tag == null) throw new Error("attachment media must be file, image, video or voice");
+  if (media.kind === "file") return Uint8Array.of(tag);
+  if (media.kind === "image") return concatBytes(Uint8Array.of(tag), scaleEncodeUInt32(media.width), scaleEncodeUInt32(media.height));
+  if (media.kind === "video") return concatBytes(Uint8Array.of(tag), scaleEncodeUInt32(media.width), scaleEncodeUInt32(media.height), scaleEncodeUInt32(media.durationMs));
+  const waveform = Uint8Array.from(media.waveform ?? []);
+  if (waveform.length > ATTACHMENT_LIMITS.waveform) throw new Error(`a waveform has at most ${ATTACHMENT_LIMITS.waveform} samples`);
+  return concatBytes(Uint8Array.of(tag), scaleEncodeUInt32(media.durationMs), scaleEncodeBytes(waveform));
+};
+const encodeAttachmentItem = (a) => {
+  const size = assertU64(a.size, "attachment size");
+  if (size < 1n) throw new Error("attachment size must be at least 1");
+  if (!Number.isInteger(a.chunkSize) || a.chunkSize < 1 || a.chunkSize > ATTACHMENT_LIMITS.chunkSize) throw new Error("attachment chunkSize must be 1..=2000000");
+  if (!Array.isArray(a.chunks) || a.chunks.length < 1 || a.chunks.length > ATTACHMENT_LIMITS.chunks) throw new Error("an attachment has 1 to 14 chunks");
+  if (a.thumbnail != null && (!(a.thumbnail instanceof Uint8Array) || a.thumbnail.length > ATTACHMENT_LIMITS.thumbnailBytes)) {
+    throw new Error(`an attachment thumbnail is at most ${ATTACHMENT_LIMITS.thumbnailBytes} bytes`);
+  }
+  if (a.store?.kind !== "bulletin") throw new Error("attachment store must be bulletin");
+  return concatBytes(
+    boundedString(a.mime, ATTACHMENT_LIMITS.mimeBytes, "attachment mime"),
+    optionalString(a.name, ATTACHMENT_LIMITS.nameBytes, "attachment name"),
+    scaleEncodeUInt64(size),
+    encodeAttachmentMedia(a.media),
+    optionalString(a.blurhash, ATTACHMENT_LIMITS.blurhashBytes, "attachment blurhash"),
+    scaleEncodeOption(a.thumbnail == null ? null : scaleEncodeBytes(a.thumbnail)),
+    fixedLength(a.key, 32, "attachment key"),
+    fixedLength(a.nonce, 12, "attachment nonce"),
+    scaleEncodeUInt32(a.chunkSize),
+    scaleEncodeArray(a.chunks.map((c) => fixedLength(c, 32, "attachment chunk hash"))),
+    Uint8Array.of(0),
+    fixedLength(a.store.genesis, 32, "attachment store genesis"),
+    optionalString(a.store.mirror, MAX_URL_BYTES, "attachment mirror"),
+    scaleEncodeUInt64(assertU64(a.expiresAt, "attachment expiresAt")),
+  );
+};
+// The encoded AttachmentContent (no kind byte): what the 3,584-byte budget counts.
+export function encodeAttachmentContent({ items, caption = null }) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > ATTACHMENT_LIMITS.items) throw new Error("an attachment message has 1 to 4 items");
+  return concatBytes(
+    scaleEncodeArray(items.map(encodeAttachmentItem)),
+    optionalString(caption, ATTACHMENT_LIMITS.captionBytes, "attachment caption"),
+  );
+}
+export function encodeOpaqueAttachmentMessage({ messageId = makeAppUuid(), timestamp = chatTimestampNow(), items, caption = null }) {
+  const content = encodeAttachmentContent({ items, caption });
+  if (content.length > ATTACHMENT_LIMITS.contentBytes) throw new Error(`attachment content is ${content.length} bytes; the limit is ${ATTACHMENT_LIMITS.contentBytes}`);
+  return encodeOpaqueRemoteMessage({ messageId, timestamp, content: concatBytes(Uint8Array.of(ATTACHMENT_CONTENT_KIND), content) });
+}
+function decodeAttachmentMediaAt(bytes, offset) {
+  const tag = bytes[offset];
+  const at = offset + 1;
+  if (tag === ATTACHMENT_MEDIA.file) return { value: { kind: "file" }, offset: at };
+  if (tag === ATTACHMENT_MEDIA.image) {
+    const width = scaleDecodeUInt32At(bytes, at);
+    const height = scaleDecodeUInt32At(bytes, width.offset);
+    return { value: { kind: "image", width: width.value, height: height.value }, offset: height.offset };
+  }
+  if (tag === ATTACHMENT_MEDIA.video) {
+    const width = scaleDecodeUInt32At(bytes, at);
+    const height = scaleDecodeUInt32At(bytes, width.offset);
+    const durationMs = scaleDecodeUInt32At(bytes, height.offset);
+    return { value: { kind: "video", width: width.value, height: height.value, durationMs: durationMs.value }, offset: durationMs.offset };
+  }
+  if (tag === ATTACHMENT_MEDIA.voice) {
+    const durationMs = scaleDecodeUInt32At(bytes, at);
+    const waveform = scaleDecodeBytesAt(bytes, durationMs.offset, ATTACHMENT_LIMITS.waveform, "attachment waveform");
+    return { value: { kind: "voice", durationMs: durationMs.value, waveform: Array.from(waveform.value) }, offset: waveform.offset };
+  }
+  throw new Error(`unknown attachment media ${tag}`);
+}
+function decodeAttachmentItemAt(bytes, offset, budget) {
+  const mime = scaleDecodeStringAt(bytes, offset, ATTACHMENT_LIMITS.mimeBytes, "attachment mime");
+  const name = scaleDecodeOptionAt(bytes, mime.offset, (b, o) => scaleDecodeStringAt(b, o, ATTACHMENT_LIMITS.nameBytes, "attachment name"));
+  const size = scaleDecodeUInt64At(bytes, name.offset);
+  if (size.value < 1n || size.value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("attachment size out of range");
+  const media = decodeAttachmentMediaAt(bytes, size.offset);
+  const blurhash = scaleDecodeOptionAt(bytes, media.offset, (b, o) => scaleDecodeStringAt(b, o, ATTACHMENT_LIMITS.blurhashBytes, "attachment blurhash"));
+  const thumbnail = scaleDecodeOptionAt(bytes, blurhash.offset, (b, o) => scaleDecodeBytesAt(b, o, ATTACHMENT_LIMITS.thumbnailBytes, "attachment thumbnail"));
+  const key = fixedBytesAt(bytes, thumbnail.offset, 32, "attachment key");
+  const nonce = fixedBytesAt(bytes, key.offset, 12, "attachment nonce");
+  const chunkSize = scaleDecodeUInt32At(bytes, nonce.offset);
+  if (chunkSize.value < 1 || chunkSize.value > ATTACHMENT_LIMITS.chunkSize) throw new Error("attachment chunkSize out of range");
+  const chunks = scaleDecodeArrayAt(bytes, chunkSize.offset, (b, o) => fixedBytesAt(b, o, 32, "attachment chunk hash"), ATTACHMENT_LIMITS.chunks, "attachment chunks", budget);
+  if (chunks.value.length < 1) throw new Error("an attachment has at least one chunk");
+  const storeTag = bytes[chunks.offset];
+  if (storeTag !== 0) throw new Error(`unknown attachment store ${storeTag}`);
+  const genesis = fixedBytesAt(bytes, chunks.offset + 1, 32, "attachment store genesis");
+  const mirror = scaleDecodeOptionAt(bytes, genesis.offset, (b, o) => scaleDecodeStringAt(b, o, MAX_URL_BYTES, "attachment mirror"));
+  const expiresAt = scaleDecodeUInt64At(bytes, mirror.offset);
+  return {
+    value: {
+      mime: mime.value, name: name.value, size: Number(size.value), media: media.value,
+      blurhash: blurhash.value, thumbnail: thumbnail.value, key: key.value, nonce: nonce.value,
+      chunkSize: chunkSize.value, chunks: chunks.value,
+      store: { kind: "bulletin", genesis: genesis.value, mirror: mirror.value },
+      expiresAt: Number(expiresAt.value),
+    },
+    offset: expiresAt.offset,
+  };
+}
+
+// Spec 0014 (polkadot-chat-desktop docs/spec/0014-bulletin-file-variant.md,
+// bytes in vectors-0014.md): the 0012 Bulletin file as RichText FileVariant 1.
+//   BulletinFile = { meta: FileMeta, name: Option<String>, preview: Option<Vec<u8>>,
+//     voice: Option<VoiceMeta { durationMs: u32, waveform: Vec<u8> }>, key: [u8; 32],
+//     nonce: [u8; 12], chunkSize: u32, chunks: Vec<[u8; 32]>, store: Store, expiresAt: u64 }
+// In JS both directions use the 0012 item shape (mime, name, size, media,
+// blurhash, thumbnail, key, ...) plus kind: "bulletinFile", so a variant-1
+// file and its kind-250 twin reach the same receive path. The mapping is
+// 0014's table: the blurhash rides FileMeta.thumbnail as UTF-8, the 0012
+// thumbnail is `preview`, a voice note is `general` + `voice`, and a video's
+// duration is whole seconds (the base VideoFileMeta has no width or height).
+export const FILE_VARIANTS = Object.freeze({ p2pMixnet: 0, bulletin: 1 });
+const encodeBulletinFile = (a) => {
+  const size = Number(assertU64(a.size, "attachment size"));
+  if (size < 1 || size > 0xffff_ffff) throw new Error("a bulletin file size must fit a u32");
+  const media = a.media ?? { kind: "file" };
+  const general = concatBytes(boundedString(a.mime, ATTACHMENT_LIMITS.mimeBytes, "attachment mime"), scaleEncodeUInt32(size));
+  const blurhash = optionalString(a.blurhash, ATTACHMENT_LIMITS.blurhashBytes, "attachment blurhash");
+  let meta;
+  if (media.kind === "file" || media.kind === "voice") meta = concatBytes(Uint8Array.of(0), general);
+  else if (media.kind === "image") meta = concatBytes(Uint8Array.of(1), general, scaleEncodeUInt32(media.width), scaleEncodeUInt32(media.height), blurhash);
+  else if (media.kind === "video") meta = concatBytes(Uint8Array.of(2), general, scaleEncodeUInt32(Math.ceil(media.durationMs / 1000)), blurhash);
+  else throw new Error("attachment media must be file, image, video or voice");
+  let voice = Uint8Array.of(0);
+  if (media.kind === "voice") {
+    const waveform = Uint8Array.from(media.waveform ?? []);
+    if (waveform.length > ATTACHMENT_LIMITS.waveform) throw new Error(`a waveform has at most ${ATTACHMENT_LIMITS.waveform} samples`);
+    voice = scaleEncodeOption(concatBytes(scaleEncodeUInt32(media.durationMs), scaleEncodeBytes(waveform)));
+  }
+  // The rest is the 0012 item from `key` on: the same checks, the same bytes.
+  const item = encodeAttachmentItem(a);
+  const tail = item.subarray(item.length - bulletinTailLength(a));
+  return concatBytes(
+    meta,
+    optionalString(a.name, ATTACHMENT_LIMITS.nameBytes, "attachment name"),
+    scaleEncodeOption(a.thumbnail == null ? null : scaleEncodeBytes(a.thumbnail)),
+    voice,
+    tail,
+  );
+};
+// Bytes of key, nonce, chunkSize, chunks, store and expiresAt in an encoded 0012 item.
+const bulletinTailLength = (a) => 32 + 12 + 4 + scaleEncodeArray(a.chunks.map(() => new Uint8Array(32))).length
+  + 1 + 32 + optionalString(a.store.mirror, MAX_URL_BYTES, "attachment mirror").length + 8;
+function decodeBulletinFileAt(bytes, offset, budget) {
+  const metaTag = bytes[offset];
+  if (metaTag !== 0 && metaTag !== 1 && metaTag !== 2) throw new Error(`Unsupported FileMeta tag ${metaTag} at ${offset}`);
+  const mime = scaleDecodeStringAt(bytes, offset + 1, ATTACHMENT_LIMITS.mimeBytes, "attachment mime");
+  const size = scaleDecodeUInt32At(bytes, mime.offset);
+  if (size.value < 1) throw new Error("attachment size out of range");
+  let at = size.offset;
+  let media = { kind: "file" };
+  let blurhash = null;
+  const readBlurhash = () => {
+    const thumb = scaleDecodeOptionAt(bytes, at, (b, o) => scaleDecodeStringAt(b, o, ATTACHMENT_LIMITS.blurhashBytes, "attachment blurhash"));
+    blurhash = thumb.value;
+    at = thumb.offset;
+  };
+  if (metaTag === 1) {
+    const width = scaleDecodeUInt32At(bytes, at);
+    const height = scaleDecodeUInt32At(bytes, width.offset);
+    at = height.offset;
+    readBlurhash();
+    media = { kind: "image", width: width.value, height: height.value };
+  } else if (metaTag === 2) {
+    const duration = scaleDecodeUInt32At(bytes, at);
+    at = duration.offset;
+    readBlurhash();
+    media = { kind: "video", width: 0, height: 0, durationMs: duration.value * 1000 };
+  }
+  const name = scaleDecodeOptionAt(bytes, at, (b, o) => scaleDecodeStringAt(b, o, ATTACHMENT_LIMITS.nameBytes, "attachment name"));
+  const preview = scaleDecodeOptionAt(bytes, name.offset, (b, o) => scaleDecodeBytesAt(b, o, ATTACHMENT_LIMITS.thumbnailBytes, "attachment preview"));
+  const voice = scaleDecodeOptionAt(bytes, preview.offset, (b, o) => {
+    const durationMs = scaleDecodeUInt32At(b, o);
+    const waveform = scaleDecodeBytesAt(b, durationMs.offset, ATTACHMENT_LIMITS.waveform, "attachment waveform");
+    return { value: { durationMs: durationMs.value, waveform: Array.from(waveform.value) }, offset: waveform.offset };
+  });
+  if (voice.value != null) {
+    if (metaTag !== 0) throw new Error("a voice note has general FileMeta");
+    media = { kind: "voice", ...voice.value };
+  }
+  const key = fixedBytesAt(bytes, voice.offset, 32, "attachment key");
+  const nonce = fixedBytesAt(bytes, key.offset, 12, "attachment nonce");
+  const chunkSize = scaleDecodeUInt32At(bytes, nonce.offset);
+  if (chunkSize.value < 1 || chunkSize.value > ATTACHMENT_LIMITS.chunkSize) throw new Error("attachment chunkSize out of range");
+  const chunks = scaleDecodeArrayAt(bytes, chunkSize.offset, (b, o) => fixedBytesAt(b, o, 32, "attachment chunk hash"), ATTACHMENT_LIMITS.chunks, "attachment chunks", budget);
+  if (chunks.value.length < 1) throw new Error("an attachment has at least one chunk");
+  const storeTag = bytes[chunks.offset];
+  if (storeTag !== 0) throw new Error(`unknown attachment store ${storeTag}`);
+  const genesis = fixedBytesAt(bytes, chunks.offset + 1, 32, "attachment store genesis");
+  const mirror = scaleDecodeOptionAt(bytes, genesis.offset, (b, o) => scaleDecodeStringAt(b, o, MAX_URL_BYTES, "attachment mirror"));
+  const expiresAt = scaleDecodeUInt64At(bytes, mirror.offset);
+  return {
+    value: {
+      kind: "bulletinFile",
+      mime: mime.value, name: name.value, size: size.value, media,
+      blurhash, thumbnail: preview.value, key: key.value, nonce: nonce.value,
+      chunkSize: chunkSize.value, chunks: chunks.value,
+      store: { kind: "bulletin", genesis: genesis.value, mirror: mirror.value },
+      expiresAt: Number(expiresAt.value),
+    },
+    offset: expiresAt.offset,
+  };
+}
+
+// Spec 0013 capabilities (polkadot-chat-desktop docs/spec/0013-capabilities.md).
+// Provisional kind:
+//   capabilities(Capabilities) -> 252
+// Capabilities = { version: u8 (1), kinds: [u8; 32] (bit k = byte k/8, bit
+//   k%8, LSB first), fileVariants: Vec<u8>, hopDialects: Vec<HopDialect>,
+//   features: u32 }
+// HopDialect = enum { legacy = 0 (ChaCha20-Poly1305 + the V1 pool-entry
+//   envelope, the phone apps), aesGcm = 1 (AES-256-GCM, the base-spec text) }
+// Forward rule: a decoder reads the fields it knows and ignores bytes after
+// `features`. In JS kinds, fileVariants and hopDialects are sorted number arrays.
+export const CAPABILITIES_CONTENT_KIND = 252;
+export const CAPABILITIES_VERSION = 1;
+export const HOP_DIALECTS = Object.freeze({ legacy: 0, aesGcm: 1 });
+export const CAPABILITY_FEATURES = Object.freeze({ groupsV2: 1 << 0, txIntents: 1 << 1 });
+const CAPABILITY_LIST_MAX = 64;
+const byteList = (values, name) => {
+  const list = [...new Set(values ?? [])].sort((a, b) => a - b);
+  if (list.length > CAPABILITY_LIST_MAX || list.some((v) => !Number.isInteger(v) || v < 0 || v > 255)) throw new Error(`capabilities ${name} must be up to ${CAPABILITY_LIST_MAX} values 0..=255`);
+  return scaleEncodeBytes(Uint8Array.from(list));
+};
+export function encodeCapabilitiesContent({ version = CAPABILITIES_VERSION, kinds, fileVariants = [], hopDialects = [], features = 0 }) {
+  if (!Number.isInteger(version) || version < 1 || version > 255) throw new Error("capabilities version must be 1..=255");
+  const bitmap = new Uint8Array(32);
+  for (const k of kinds ?? []) {
+    if (!Number.isInteger(k) || k < 0 || k > 255) throw new Error("a capabilities kind must be 0..=255");
+    bitmap[k >> 3] |= 1 << (k & 7);
+  }
+  if (!Number.isInteger(features) || features < 0 || features > 0xffff_ffff) throw new Error("capabilities features must be a u32");
+  return concatBytes(Uint8Array.of(version), bitmap, byteList(fileVariants, "fileVariants"), byteList(hopDialects, "hopDialects"), scaleEncodeUInt32(features));
+}
+export function encodeOpaqueCapabilitiesMessage({ messageId = makeAppUuid(), timestamp = chatTimestampNow(), ...capabilities }) {
+  return encodeOpaqueRemoteMessage({ messageId, timestamp, content: concatBytes(Uint8Array.of(CAPABILITIES_CONTENT_KIND), encodeCapabilitiesContent(capabilities)) });
+}
+function decodeCapabilitiesAt(bytes, offset) {
+  const version = fixedBytesAt(bytes, offset, 1, "capabilities version");
+  if (version.value[0] < 1) throw new Error("capabilities version 0 is not defined");
+  const bitmap = fixedBytesAt(bytes, version.offset, 32, "capabilities kinds");
+  const kinds = [];
+  for (let k = 0; k < 256; k += 1) if (bitmap.value[k >> 3] & (1 << (k & 7))) kinds.push(k);
+  const fileVariants = scaleDecodeBytesAt(bytes, bitmap.offset, CAPABILITY_LIST_MAX, "capabilities fileVariants");
+  const hopDialects = scaleDecodeBytesAt(bytes, fileVariants.offset, CAPABILITY_LIST_MAX, "capabilities hopDialects");
+  const features = scaleDecodeUInt32At(bytes, hopDialects.offset);
+  return {
+    value: { version: version.value[0], kinds, fileVariants: Array.from(fileVariants.value), hopDialects: Array.from(hopDialects.value), features: features.value },
+    offset: features.offset,
+  };
 }
 
 export function encodeOpaqueDataChannelClosedMessage({
@@ -1402,6 +2406,21 @@ export function decodeOpaqueMessageAt(bytes, offset, budget = newScaleVectorBudg
   return { value: decoded, offset: opaque.offset };
 }
 
+// One Button of spec 0006. An unknown action tag has no known length, so
+// the whole message is undecodable (the rest of the batch still decodes).
+function decodeButtonAt(bytes, offset) {
+  const label = scaleDecodeStringAt(bytes, offset, BUTTON_LABEL_MAX_BYTES, "button label");
+  const tag = bytes[label.offset];
+  const at = label.offset + 1;
+  let value;
+  if (tag === 0) value = scaleDecodeStringAt(bytes, at, MAX_TEXT_BYTES, "button command");
+  else if (tag === 1) value = scaleDecodeBytesAt(bytes, at, BUTTON_PAYLOAD_MAX_BYTES, "button callback");
+  else if (tag === 2) value = scaleDecodeStringAt(bytes, at, MAX_URL_BYTES, "button url");
+  else if (tag === 3) value = scaleDecodeBytesAt(bytes, at, MAX_SCALE_BYTES, "button tx");
+  else throw new Error(`unknown button action ${tag}`);
+  return { value: { label: label.value, action: { [BUTTON_ACTIONS[tag]]: value.value } }, offset: value.offset };
+}
+
 function decodeRemoteMessage(bytes, budget) {
   let offset = 0;
   const messageId = decodeIdAt(bytes, offset, "message id");
@@ -1592,6 +2611,222 @@ function decodeRemoteMessage(bytes, budget) {
       offset: richText.offset,
     };
   }
+  if (contentKind === DELETED_CONTENT_KIND) {
+    const targetMessageId = decodeIdAt(bytes, offset, "deletion target id");
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "deleted",
+      targetMessageId: targetMessageId.value,
+      offset: targetMessageId.offset,
+    };
+  }
+  if (contentKind === BOT_INFO_CONTENT_KIND) {
+    const B = BOT_INFO_MAX_BYTES;
+    const infoKind = fixedBytesAt(bytes, offset, 1, "bot info kind");
+    const name = scaleDecodeStringAt(bytes, infoKind.offset, B.name, "bot info name");
+    const description = scaleDecodeStringAt(bytes, name.offset, B.description, "bot info description");
+    const greeting = scaleDecodeStringAt(bytes, description.offset, B.greeting, "bot info greeting");
+    const commands = scaleDecodeArrayAt(bytes, greeting.offset, (b, at) => {
+      const commandName = scaleDecodeStringAt(b, at, B.commandName, "bot info command name");
+      const commandDescription = scaleDecodeStringAt(b, commandName.offset, B.commandDescription, "bot info command description");
+      return { value: { name: commandName.value, description: commandDescription.value }, offset: commandDescription.offset };
+    }, BOT_INFO_LIMITS.commands, "bot info commands", budget);
+    const version = fixedBytesAt(bytes, commands.offset, 2, "bot info version");
+    // v2: a v1 document ends here (balance = None).
+    const balance = version.offset === bytes.length
+      ? { value: null, offset: version.offset }
+      : scaleDecodeOptionAt(bytes, version.offset, decodeBalanceHintAt);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "botInfo",
+      botKind: infoKind.value[0],
+      name: name.value,
+      description: description.value,
+      greeting: greeting.value,
+      commands: commands.value,
+      version: version.value[0] | (version.value[1] << 8),
+      balance: balance.value,
+      offset: balance.offset,
+    };
+  }
+  if (contentKind === TYPING_CONTENT_KIND) {
+    const until = scaleDecodeUInt64At(bytes, offset);
+    const typingKind = fixedBytesAt(bytes, until.offset, 1, "typing kind");
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "typing",
+      until: Number(until.value),
+      typingKind: typingKind.value[0],
+      offset: typingKind.offset,
+    };
+  }
+  if (contentKind === SEEN_CONTENT_KIND) {
+    const upTo = decodeIdAt(bytes, offset, "seen upTo id");
+    const at = scaleDecodeUInt64At(bytes, upTo.offset);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "seen",
+      upTo: upTo.value,
+      at: Number(at.value),
+      offset: at.offset,
+    };
+  }
+  if (contentKind === TRANSACTION_REFERENCE_CONTENT_KIND) {
+    const chainId = scaleDecodeStringAt(bytes, offset, TX_SHORT_STRING_MAX_BYTES, "transaction reference chainId");
+    const hash = scaleDecodeBytesAt(bytes, chainId.offset, TX_HASH_MAX_BYTES, "transaction reference hash");
+    const status = fixedBytesAt(bytes, hash.offset, 1, "transaction reference status");
+    if (status.value[0] > TX_STATUS.failed) throw new Error(`unknown transaction reference status ${status.value[0]}`);
+    const block = scaleDecodeOptionAt(bytes, status.offset, scaleDecodeUInt32At);
+    const note = scaleDecodeStringAt(bytes, block.offset, TX_NOTE_MAX_CHARS * 4, "transaction reference note");
+    const intentMessageId = scaleDecodeOptionAt(bytes, note.offset, (b, at) => decodeIdAt(b, at, "transaction reference intent id"));
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "transactionReference",
+      chainId: chainId.value,
+      hash: hash.value,
+      status: status.value[0],
+      block: block.value,
+      note: note.value,
+      intentMessageId: intentMessageId.value,
+      offset: intentMessageId.offset,
+    };
+  }
+  if (contentKind === BUTTONS_CONTENT_KIND) {
+    const text = scaleDecodeStringAt(bytes, offset);
+    const rows = scaleDecodeArrayAt(
+      bytes,
+      text.offset,
+      (b, rowOffset) => scaleDecodeArrayAt(b, rowOffset, decodeButtonAt, BUTTONS_MAX_PER_ROW, "button row", budget),
+      BUTTONS_MAX_ROWS,
+      "button rows",
+      budget,
+    );
+    const oneShot = bytes[rows.offset];
+    if (oneShot !== 0 && oneShot !== 1) throw new Error(`invalid buttons oneShot byte ${oneShot}`);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "buttons",
+      text: text.value,
+      rows: rows.value,
+      oneShot: oneShot === 1,
+      offset: rows.offset + 1,
+    };
+  }
+  if (contentKind === BUTTON_PRESS_CONTENT_KIND) {
+    const targetMessageId = decodeIdAt(bytes, offset, "button press target id");
+    const position = fixedBytesAt(bytes, targetMessageId.offset, 2, "button press position");
+    const payload = scaleDecodeBytesAt(bytes, position.offset, BUTTON_PAYLOAD_MAX_BYTES, "button press payload");
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "buttonPress",
+      targetMessageId: targetMessageId.value,
+      row: position.value[0],
+      index: position.value[1],
+      payload: payload.value,
+      offset: payload.offset,
+    };
+  }
+  if (contentKind === GROUP_INFO_CONTENT_KIND) {
+    const groupId = decodeIdAt(bytes, offset, "group id");
+    const name = scaleDecodeStringAt(bytes, groupId.offset, GROUP_LIMITS.name * 4, "group name");
+    const admin = fixedBytesAt(bytes, name.offset, 32, "group admin");
+    const members = scaleDecodeArrayAt(bytes, admin.offset, (b, at) => {
+      const account = fixedBytesAt(b, at, 32, "member account");
+      const memberName = scaleDecodeStringAt(b, account.offset, GROUP_USERNAME_MAX_BYTES, "member username");
+      const joinedAt = scaleDecodeUInt64At(b, memberName.offset);
+      return {
+        value: { account: account.value, accountHex: normalizeHex(bytesToHex(account.value)), username: memberName.value, joinedAt: Number(joinedAt.value) },
+        offset: joinedAt.offset,
+      };
+    }, GROUP_LIMITS.members, "group members", budget);
+    const version = scaleDecodeUInt32At(bytes, members.offset);
+    const createdAt = scaleDecodeUInt64At(bytes, version.offset);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "groupInfo",
+      groupId: groupId.value,
+      name: name.value,
+      admin: admin.value,
+      adminHex: normalizeHex(bytesToHex(admin.value)),
+      members: members.value,
+      version: version.value,
+      createdAt: Number(createdAt.value),
+      offset: createdAt.offset,
+    };
+  }
+  if (contentKind === GROUP_MESSAGE_CONTENT_KIND) {
+    const groupId = decodeIdAt(bytes, offset, "group id");
+    const infoVersion = scaleDecodeUInt32At(bytes, groupId.offset);
+    const seq = scaleDecodeUInt64At(bytes, infoVersion.offset);
+    if (seq.offset >= bytes.length) throw new Error("group message has no content");
+    if (GROUP_KINDS.includes(bytes[seq.offset])) throw new Error("a group message cannot wrap a group kind");
+    // The wrapped content decodes as a message of its own under this
+    // envelope's id and timestamp (header = messageId, timestamp, version).
+    const header = bytes.slice(0, offset - 1);
+    const { messageId: _id, timestamp: _ts, offset: innerEnd, ...content } = decodeRemoteMessage(concatBytes(header, bytes.slice(seq.offset)), budget);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "groupMessage",
+      groupId: groupId.value,
+      infoVersion: infoVersion.value,
+      seq: Number(seq.value),
+      content,
+      offset: innerEnd == null ? bytes.length : innerEnd - header.length + seq.offset,
+    };
+  }
+  if (contentKind === GROUP_LEAVE_CONTENT_KIND) {
+    const groupId = decodeIdAt(bytes, offset, "group id");
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "groupLeave",
+      groupId: groupId.value,
+      offset: groupId.offset,
+    };
+  }
+  if (contentKind === GROUP_CONTROL_CONTENT_KIND) {
+    const control = decodeGroupControlAt(bytes, offset);
+    if (control.offset !== bytes.length) throw new Error("groupControl has trailing bytes");
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "groupControl",
+      control: control.value,
+      offset: control.offset,
+    };
+  }
+  if (contentKind === ATTACHMENT_CONTENT_KIND) {
+    const items = scaleDecodeArrayAt(bytes, offset, (b, o) => decodeAttachmentItemAt(b, o, budget), ATTACHMENT_LIMITS.items, "attachment items", budget);
+    if (items.value.length < 1) throw new Error("an attachment message has at least one item");
+    const caption = scaleDecodeOptionAt(bytes, items.offset, (b, o) => scaleDecodeStringAt(b, o, ATTACHMENT_LIMITS.captionBytes, "attachment caption"));
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "attachment",
+      items: items.value,
+      caption: caption.value,
+      offset: caption.offset,
+    };
+  }
+  if (contentKind === CAPABILITIES_CONTENT_KIND) {
+    const caps = decodeCapabilitiesAt(bytes, offset);
+    return {
+      messageId: messageId.value,
+      timestamp: Number(timestamp.value),
+      kind: "capabilities",
+      capabilities: caps.value,
+      offset: caps.offset,
+    };
+  }
   if (contentKind === 13) {
     return {
       messageId: messageId.value,
@@ -1609,7 +2844,7 @@ function decodeRemoteMessage(bytes, budget) {
   };
 }
 
-function encodeAppStatement({ walletPair, channel, topics, expiry, scaleEncodedPayload }) {
+export function encodeAppStatement({ walletPair, channel, topics, expiry, scaleEncodedPayload }) {
   const unsignedFields = [
     encodeStatementField(2, scaleEncodeUInt64(BigInt(expiry))),
     encodeStatementField(3, channel),

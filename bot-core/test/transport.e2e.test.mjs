@@ -10,6 +10,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -21,6 +22,18 @@ import { deriveSr25519PairFromSeed } from "../vendor/lib/wallet-keys.mjs";
 import {
   deriveX25519PrivateKey,
   encodeAccountEcdhKey,
+  encodeOpaqueBotInfoMessage,
+  encodeOpaqueButtonPressMessage,
+  encodeOpaqueCapabilitiesMessage,
+  encodeOpaqueDeletedMessage,
+  encodeOpaqueEditedMessage,
+  encodeOpaqueGroupInfoMessage,
+  encodeOpaqueGroupLeaveMessage,
+  encodeOpaqueGroupMessage,
+  encodeOpaqueSeenMessage,
+  encodeOpaqueTextMessage,
+  encodeOpaqueTransactionReferenceMessage,
+  encodeOpaqueTypingMessage,
   x25519PublicKeyFromPrivateKey,
 } from "../vendor/app-chat-codec.mjs";
 
@@ -199,6 +212,17 @@ async function startPersona(node, { name = "alice", devices = 1 } = {}) {
     delivered: (messageId, { timeoutMs = 20_000 } = {}) => waitFor(async () => (await messages()).find((m) => m.messageId === messageId)?.status === "delivered", { timeoutMs, label: `the bot's ACK of ${messageId}` }),
     /** The row by id (any direction). */
     row: async (messageId) => (await messages()).find((m) => m.messageId === messageId) ?? null,
+    /**
+     * Spec 0013: the persona's device sends its capabilities (the desktop's
+     * set by default), as a capable client does after the chat starts. Until
+     * then the bot treats it as a baseline client (a phone). Resolves once the
+     * bot stored the set.
+     */
+    async advertise(bot, capabilities = DESKTOP_CAPS, { device = 1 } = {}) {
+      const before = bot.events.filter((e) => e.event === "BOT_RECEIVED_CAPABILITIES").length;
+      await post({ raw: `0x${bytesToHex(remoteMessage(encodeOpaqueCapabilitiesMessage(capabilities)))}`, device });
+      await waitFor(() => bot.events.filter((e) => e.event === "BOT_RECEIVED_CAPABILITIES").length > before, { label: "the bot stored the capabilities" });
+    },
     /** The persona never ACKs the bot again: the node drops every ACK its device would send (a peer that never fetches). */
     async neverAck() {
       for (const channel of [`session ${name}#1→${BOT_USERNAME} /response`, `identity ${name}→${BOT_USERNAME} /response`]) {
@@ -207,6 +231,17 @@ async function startPersona(node, { name = "alice", devices = 1 } = {}) {
     },
   };
 }
+
+// The codec's opaque form is SCALE bytes (compact length + remote message);
+// sendRaw takes the remote message itself, as the SDK adds the length.
+const remoteMessage = (opaque) => opaque.subarray([1, 2, 4][opaque[0] & 3]);
+// A capable client's set (spec 0013): every base kind, every extension kind
+// 240-252, both FileVariants and dialects, both feature bits.
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const DESKTOP_CAPS = Object.freeze({
+  kinds: [0, 1, 2, 3, 4, 5, ...range(7, 18), 20, 21, ...range(240, 252)],
+  fileVariants: [0, 1], hopDialects: [0, 1], features: 3,
+});
 
 const tmpState = () => fs.mkdtempSync(path.join(os.tmpdir(), "pca-e2e-"));
 const tmpFile = (dir, name, bytes) => { const file = path.join(dir, name); fs.writeFileSync(file, bytes); return file; };
@@ -453,6 +488,74 @@ describe("transport e2e", { concurrency: 8 }, () => {
       assert.deepEqual(migrated.owed, []);
     } finally {
       await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Live 2026-09-24: a fresh signup's chat requests reached every bot before
+  // its identifier key was visible, and every bot dropped them for good. A
+  // directory proxy hides the persona's key for its first `hideFor` lookups
+  // (a registration not yet visible to the bot's node).
+  const hidingDirectory = async (apiUrl, account, hideFor) => {
+    let lookups = 0;
+    const server = http.createServer(async (req, res) => {
+      if (req.url === `/api/consumers/${account}` && ++lookups <= hideFor) {
+        res.writeHead(404, { "content-type": "application/json" });
+        return res.end(JSON.stringify({ error: "not visible yet" }));
+      }
+      const upstream = await fetch(`${apiUrl}${req.url}`, { method: req.method });
+      res.writeHead(upstream.status, { "content-type": upstream.headers.get("content-type") ?? "application/json" });
+      res.end(Buffer.from(await upstream.arrayBuffer()));
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    return { url: `http://127.0.0.1:${server.address().port}`, lookups: () => lookups, close: () => new Promise((resolve) => server.close(resolve)) };
+  };
+
+  test("a request whose sender's key appears after two retries is accepted and answered", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const alice = await startPersona(node);
+    // The first lookup and two retries (5 s, 10 s later) miss; the third finds it.
+    const proxy = await hidingDirectory(node.apiUrl, alice.account, 3);
+    const bot = await startBot({ endpoint: node.url, apiUrl: proxy.url, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      await alice.api("POST", `/personas/${alice.name}/requests`, { to: BOT_USERNAME, welcome: "hello late key" });
+      const waiting = await bot.waitFor((e) => e.event === "BOT_OPENER_WAITING_IDENTIFIER", { label: "BOT_OPENER_WAITING_IDENTIFIER" });
+      assert.equal(waiting.from, alice.accountHex);
+      const found = await bot.waitFor((e) => e.event === "BOT_OPENER_IDENTIFIER_FOUND", { timeoutMs: 60_000, label: "BOT_OPENER_IDENTIFIER_FOUND" });
+      assert.equal(found.attempts, 3);
+      await alice.reply((m) => textOf(m) === "Echo: hello late key", { timeoutMs: 30_000, label: "the answer to the held request" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_OPENER_WAITING_IDENTIFIER").length, 1, "the wait is logged once, not on every sweep");
+      assert.ok(!bot.events.some((e) => e.event === "BOT_OPENER_NO_IDENTIFIER"), "never dropped");
+    } finally {
+      await bot.stop();
+      await proxy.close();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a request whose sender's key never appears is dropped when the window closes", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const alice = await startPersona(node);
+    const proxy = await hidingDirectory(node.apiUrl, alice.account, Infinity);
+    const bot = await startBot({ endpoint: node.url, apiUrl: proxy.url, stateDir, extraEnv: { BOT_SUBSCRIBE: "0", BOT_IDENTIFIER_RETRY_MS: "6000" } });
+    try {
+      await alice.api("POST", `/personas/${alice.name}/requests`, { to: BOT_USERNAME, welcome: "never registered" });
+      await bot.waitFor((e) => e.event === "BOT_OPENER_WAITING_IDENTIFIER", { label: "BOT_OPENER_WAITING_IDENTIFIER" });
+      const dropped = await bot.waitFor((e) => e.event === "BOT_OPENER_NO_IDENTIFIER", { timeoutMs: 20_000, label: "BOT_OPENER_NO_IDENTIFIER" });
+      assert.equal(dropped.from, alice.accountHex);
+      assert.equal(dropped.attempts, 2, "a retry at 5 s and a last one when the 6 s window closes");
+      const lookupsAtDrop = proxy.lookups();
+      await sleep(2_000); // a few sweeps: the dropped request is not looked up again
+      assert.equal(proxy.lookups(), lookupsAtDrop);
+      assert.equal(bot.events.filter((e) => e.event === "BOT_OPENER_NO_IDENTIFIER").length, 1);
+      assert.deepEqual(await alice.incoming(), [], "no reply to a sender without a key");
+    } finally {
+      await bot.stop();
+      await proxy.close();
       await node.close();
       fs.rmSync(stateDir, { recursive: true, force: true });
     }
@@ -760,7 +863,9 @@ describe("transport e2e", { concurrency: 8 }, () => {
       assert.match(sent.message_id, /^[0-9A-F-]{36}$/);
       await bot.waitFor((event) => event.event === "BOT_SENT_FILE", { label: "BOT_SENT_FILE" });
       const hop = node.daemon.hop;
-      assert.equal(hop.submissions.length, 2, "small file upload should submit one encrypted chunk and metadata");
+      // A baseline peer (a phone): HOP in the phones' dialect, where a small
+      // file sits inline in the root entry.
+      assert.equal(hop.submissions.length, 1, "a small file is one entry: the phones' envelope holds it inline");
       assert.ok(hop.submissions.every((submission) => submission.signer === `0x${BOT_BULLETIN_ACCOUNT}`), "outbound HOP upload used the wrong signer");
 
       // The persona receives the rich text with the caption, claims the
@@ -773,6 +878,8 @@ describe("transport e2e", { concurrency: 8 }, () => {
       const held = Buffer.from(await fetch(`${node.apiUrl}/api/personas/alice/media/${a.mediaId}`).then((r) => r.arrayBuffer()));
       assert.equal(Buffer.compare(held, payload), 0, "the persona holds the vault file byte-exact");
       assert.ok(hop.list().every((e) => e.claims === 1 && e.acked), "each pool entry claimed once and acked");
+      const sentFile = bot.events.find((e) => e.event === "BOT_SENT_FILE");
+      assert.equal(sentFile.rail, "hop");
     } finally {
       await bot.stop();
       await node.close();
@@ -857,6 +964,9 @@ describe("transport e2e", { concurrency: 8 }, () => {
     // The no-ACK scenarios must not wait the production-length outbound grace
     // before the placeholder/final can take the channel slot.
     BOT_OUTBOUND_ACK_GRACE_MS: "2000",
+    // These tests cover the placeholder path, which starts after 1 s only when
+    // typing (spec 0005) is off; with typing on it waits 20 s.
+    BOT_PROTOCOL_EXTENSIONS: "none",
   };
   // Every text a row ever showed, oldest first: the persona keeps the edit
   // history of a row, so progress frames that a later edit replaced are
@@ -922,6 +1032,31 @@ describe("transport e2e", { concurrency: 8 }, () => {
       const rows = await alice.incoming();
       assert.ok(rows.every((m) => m.editedAt == null), `no edits may reach a non-ACKing peer: ${JSON.stringify(rows.map(versions))}`);
       assert.ok(rows.filter((m) => textOf(m).startsWith("live final answer")).length >= 1, "plain final missing");
+      // RFC-0003: the `deleted` extension is off here, so no deletion goes out.
+      const fallback = bot.events.find((e) => e.event === "BOT_LIVE_FALLBACK");
+      await bot.waitFor((e) => e.event === "BOT_DELETE_SKIPPED" && e.target === fallback.placeholder, { label: "the retraction skipped" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_DELETED").length, 0);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("live reply: with the deleted extension on, the unfetched placeholder is retracted", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { ...liveBrainEnv, BOT_PROTOCOL_EXTENSIONS: "deleted" } });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("silent question");
+      // Spec 0013: a deletion goes only to a peer that listed kind 21.
+      await alice.advertise(bot);
+      await alice.neverAck();
+      await alice.send("still here");
+      const fallback = await bot.waitFor((e) => e.event === "BOT_LIVE_FALLBACK", { label: "BOT_LIVE_FALLBACK", timeoutMs: 40_000 });
+      await bot.waitFor((e) => e.event === "BOT_SENT_DELETED" && e.target === fallback.placeholder, { label: "the retraction", timeoutMs: 20_000 });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_DELETE_SKIPPED").length, 0);
     } finally {
       await bot.stop();
       await node.close();
@@ -942,6 +1077,7 @@ describe("transport e2e", { concurrency: 8 }, () => {
         BOT_THINKING_AFTER_MS: "1000",
         BOT_LIVE_EDIT_MIN_MS: "300",
         BOT_LIVE_FINAL_ACK_WAIT_MS: "4000",
+        BOT_PROTOCOL_EXTENSIONS: "none", // the placeholder path (typing off)
       },
     });
     const base = `http://127.0.0.1:${bot.bridgePort}`;
@@ -1010,6 +1146,7 @@ describe("transport e2e", { concurrency: 8 }, () => {
         BOT_LIVE_EDIT_MIN_MS: "300",
         BOT_LIVE_TTL_MS: "4000",
         BOT_LIVE_TIMEOUT_TEXT: "timed out, resend please",
+        BOT_PROTOCOL_EXTENSIONS: "none", // the placeholder path (typing off)
       },
     });
     try {
@@ -1068,6 +1205,7 @@ describe("transport e2e", { concurrency: 8 }, () => {
         // A turn that never finishes on its own (until killed).
         BOT_AI_ARGS: JSON.stringify(["-c", "printf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"S1\"}\\n'; sleep 120"]),
         BOT_THINKING_TEXT: "⏳ thinking…", BOT_THINKING_AFTER_MS: "1000", BOT_LIVE_EDIT_MIN_MS: "300",
+        BOT_PROTOCOL_EXTENSIONS: "none", // the placeholder path (typing off)
       },
     });
     try {
@@ -1080,6 +1218,103 @@ describe("transport e2e", { concurrency: 8 }, () => {
       const stop = await bot.waitFor((e) => e.event === "BOT_STOP", { label: "BOT_STOP" });
       assert.equal(stop.stopped, true, "a running turn should have been stopped");
       await waitFor(async () => textOf((await alice.row(placeholder.messageId)) ?? { content: {} }) === "⏹ Stopped.", { label: "the stop edit on the placeholder" });
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0005 (revision 2026-09-23) with the default extensions: no typing
+  // (a 1:1 message must cost one submission), the seen rides in the answer's
+  // statement, the client's own "working" state (botInfo) replaces the early
+  // placeholder, and the peer's own typing/seen are never answered or stored.
+  test("typing and seen: no typing, the seen rides the answer, no early placeholder, received ones ignored", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({
+      endpoint: node.url, apiUrl: node.apiUrl,
+      stateDir,
+      extraEnv: {
+        BOT_SUBSCRIBE: "0", BOT_BRAIN: "claude", BOT_AI_CMD: "sh",
+        // The opener is answered at once (the persona is still baseline
+        // then); every later turn takes 2 s.
+        BOT_AI_ARGS: JSON.stringify(["-c", "case \"$1\" in *typing\\ opener*) ;; *) sleep 2;; esac; printf '{\"type\":\"result\",\"result\":\"typed answer\"}\\n'", "sh", "__PROMPT__"]),
+        // Without botinfo (and typing) this would post a placeholder after 1 s.
+        BOT_THINKING_TEXT: "⏳ thinking…", BOT_THINKING_AFTER_MS: "1000",
+        BOT_LOG_LEVEL: "debug",
+      },
+    });
+    try {
+      const isAnswer = (m) => textOf(m).startsWith("typed answer");
+      const alice = await startPersona(node);
+      await alice.open("typing opener");
+      await alice.reply(isAnswer, { label: "the first answer" });
+      // Spec 0013: seen and botInfo (the client's working state) only once
+      // the peer listed them; a baseline peer gets neither.
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_SEEN").length, 0, "no seen to a baseline peer");
+      await alice.advertise(bot);
+      const second = await alice.send("second question");
+      const seen = await bot.waitFor((e) => e.event === "BOT_SENT_SEEN" && e.upTo === second.messageId, { label: "the seen for the second question" });
+      assert.equal(seen.to, alice.accountHex);
+      assert.equal(seen.withMessage, true, "a 2 s turn: the seen waited for the answer and rode with it");
+      await waitFor(async () => (await alice.incoming()).filter(isAnswer).length === 2, { label: "the second answer" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_TYPING").length, 0, "a bot sends no typing by default");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_LIVE_PLACEHOLDER").length, 0, "a 2 s turn: the client's working state, not a placeholder");
+
+      // The peer's own typing and seen: logged at debug level, nothing else.
+      const typingId = crypto.randomUUID().toUpperCase();
+      await alice.sendRaw(remoteMessage(encodeOpaqueTypingMessage({ messageId: typingId, until: Date.now() + 6000, kind: 0 })));
+      await alice.sendRaw(remoteMessage(encodeOpaqueSeenMessage({ upTo: (await alice.incoming()).at(-1).messageId, at: Date.now() })));
+      const got = await bot.waitFor((e) => e.event === "BOT_RECEIVED_TYPING", { label: "BOT_RECEIVED_TYPING" });
+      assert.deepEqual([got.level, got.kind], ["debug", 0]);
+      await bot.waitFor((e) => e.event === "BOT_RECEIVED_SEEN", { label: "BOT_RECEIVED_SEEN" });
+      await alice.send("still here");
+      await waitFor(async () => (await alice.incoming()).filter(isAnswer).length === 3, { label: "the third answer" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_RECEIVED_TEXT").length, 2, "typing and seen never run a turn");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_UNSUPPORTED_CONTENT").length, 0);
+
+      await bot.stop();
+      const state = fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8");
+      assert.equal(state.includes(typingId), false, "a received typing is not stored, not even for dedup");
+      assert.deepEqual(JSON.parse(state).owed ?? [], [], "nothing owed: typing and seen are never journaled");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // With the default extensions (botinfo on: the client shows its own
+  // "working" state), a turn past 20 s still gets progress frames, and the
+  // first frame is the status line, not a "thinking" text next to it.
+  test("default extensions: a turn past 20 s gets a placeholder whose first frame is the status", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({
+      endpoint: node.url, apiUrl: node.apiUrl,
+      stateDir,
+      extraEnv: {
+        BOT_SUBSCRIBE: "0", BOT_BRAIN: "claude", BOT_AI_CMD: "sh",
+        // Only the question with "slow" takes 23 s; the opener is answered at once.
+        BOT_AI_ARGS: JSON.stringify(["-c", "case \"$1\" in *slow*) sleep 23;; esac; printf '{\"type\":\"result\",\"result\":\"slow typed answer\"}\\n'", "sh", "__PROMPT__"]),
+        BOT_THINKING_TEXT: "⏳ thinking…", BOT_THINKING_AFTER_MS: "1000",
+      },
+    });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("hello");
+      await alice.reply((m) => textOf(m).startsWith("slow typed answer"), { label: "the opener's answer" });
+      // Spec 0013: the client knows the bot (botInfo) only after it listed botInfo.
+      await alice.advertise(bot);
+      const started = Date.now();
+      await alice.send("slow typing question");
+      const placeholder = await bot.waitFor((e) => e.event === "BOT_LIVE_PLACEHOLDER", { label: "BOT_LIVE_PLACEHOLDER", timeoutMs: 40_000 });
+      assert.ok(Date.now() - started >= 19_000, "the placeholder waited for the 20 s mark");
+      await waitFor(async () => (await alice.incoming()).filter((m) => textOf(m).startsWith("slow typed answer")).length === 2, { label: "the answer", timeoutMs: 40_000 });
+      const frames = versions(await alice.row(placeholder.messageId));
+      assert.match(frames[0], /^⏳ working · 2\ds/, `the first frame is the status: ${JSON.stringify(frames)}`);
+      assert.ok(!frames.includes("⏳ thinking…"), "no thinking text while the client's working state shows");
     } finally {
       await bot.stop();
       await node.close();
@@ -1181,7 +1416,9 @@ describe("transport e2e", { concurrency: 8 }, () => {
       // that copy is removed once the engine has completed.
       const m = /saved at (\S+)/.exec(textOf(answer));
       assert.ok(m, `no staged path in the engine prompt:\n${textOf(answer)}`);
-      assert.ok(m[1].includes(`${path.sep}.pca-attachment-`), `not staged into a private turn directory: ${m[1]}`);
+      // <staging root>/<peer>/<turn>/<file>, never inside the workspace.
+      assert.match(m[1], /\/pca-staged-[^/]+\/[0-9a-z]+\/turn-[^/]+\/[^/]+$/, `not staged into a private per-peer turn directory: ${m[1]}`);
+      assert.equal(fs.existsSync(path.dirname(m[1])), false, "the turn directory must be removed after the turn");
       assert.equal(fs.existsSync(m[1]), false, "staged attachment must be cleaned up after the turn");
     } finally {
       await bot.stop();
@@ -1224,6 +1461,347 @@ describe("transport e2e", { concurrency: 8 }, () => {
     }
   });
 
+  // RFC-0003 recipient rules through the real receive path. The persona's
+  // SDK has no `deleted` kind yet, so deletions go in as raw bytes.
+  test("message deletion: applied, duplicate, pending-then-arrival, edit ignored, tombstones persisted", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("deletion opener");
+      const echo = await alice.reply((m) => textOf(m) === "Echo: deletion opener");
+      const kept = await alice.send("delete me later");
+      await alice.reply((m) => textOf(m) === "Echo: delete me later");
+      const deletedEvents = () => bot.events.filter((e) => e.event === "BOT_RECEIVED_DELETED");
+
+      // A known target: applied, and the peer's first deletion is logged (a log only).
+      await alice.sendRaw(remoteMessage(encodeOpaqueDeletedMessage({ targetMessageId: kept.messageId })));
+      await bot.waitFor((e) => e.event === "BOT_RECEIVED_DELETED" && e.messageId === kept.messageId, { label: "the deletion" });
+      assert.equal(deletedEvents()[0].applied, true);
+      const observed = await bot.waitFor((e) => e.event === "BOT_PROTOCOL_EXTENSION_OBSERVED", { label: "the extension logged" });
+      assert.deepEqual([observed.peer, observed.kind], [alice.accountHex, "deleted"]);
+
+      // A second deletion of the same target (new envelope id): a no-op.
+      await alice.sendRaw(remoteMessage(encodeOpaqueDeletedMessage({ targetMessageId: kept.messageId })));
+      await waitFor(() => deletedEvents().length === 2, { label: "the duplicate deletion" });
+      assert.deepEqual([deletedEvents()[1].applied, deletedEvents()[1].duplicate], [false, true]);
+
+      // An edit of the deleted message must not revive it (no brain run, no echo).
+      await alice.sendRaw(remoteMessage(encodeOpaqueEditedMessage({ targetMessageId: kept.messageId, text: "revived?" })));
+      await bot.waitFor((e) => e.event === "BOT_DELETED_MESSAGE_DROPPED" && e.stage === "edit", { label: "the edit dropped" });
+
+      // Deletion first, target later: pending, then the target is dropped unanswered.
+      const lateId = crypto.randomUUID().toUpperCase();
+      await alice.sendRaw(remoteMessage(encodeOpaqueDeletedMessage({ targetMessageId: lateId })));
+      await waitFor(() => deletedEvents().length === 3, { label: "the early deletion" });
+      assert.equal(deletedEvents()[2].applied, "pending");
+      await alice.sendRaw(remoteMessage(encodeOpaqueTextMessage({ messageId: lateId, text: "never answer me" })));
+      await bot.waitFor((e) => e.event === "BOT_DELETED_MESSAGE_DROPPED" && e.messageId === lateId && e.stage === "arrival", { label: "the late target dropped" });
+
+      // The bot's own message is not the peer's to delete: never applied.
+      await alice.sendRaw(remoteMessage(encodeOpaqueDeletedMessage({ targetMessageId: echo.messageId })));
+      await waitFor(() => deletedEvents().length === 4, { label: "the foreign deletion" });
+      assert.equal(deletedEvents()[3].applied, "pending");
+
+      // A normal message still round-trips, so the bot is not wedged; and
+      // nothing above was answered.
+      await alice.send("still alive");
+      await alice.reply((m) => textOf(m) === "Echo: still alive");
+      const echoes = (await alice.incoming()).map(textOf).filter((t) => t.startsWith("Echo:"));
+      assert.deepEqual(echoes, ["Echo: deletion opener", "Echo: delete me later", "Echo: still alive"]);
+      assert.equal(bot.events.filter((e) => e.event === "BOT_UNSUPPORTED_CONTENT").length, 0);
+
+      await bot.stop();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      assert.equal(state.peers[0].x, undefined, "no evidence is kept: it gates nothing");
+      assert.ok(state.peers[0].dl.d.includes(kept.messageId) && state.peers[0].dl.d.includes(lateId));
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0006 through the real receive and send paths. The echo brain echoes
+  // the persona's ```buttons block, so the bot's reply ends with one. The
+  // persona's SDK has no buttonPress kind yet, so presses go in as raw bytes.
+  const buttonsBlock = "Pick one\n```buttons\n" + JSON.stringify({ rows: [[
+    { label: "Echo", action: { command: "echo hi" } },
+    { label: "Colour", action: { callback: "base64:AQI=" } },
+  ]] }) + "\n```";
+
+  // Spec 0013: the bot's own set rides the accept (zero extra submissions)
+  // and goes once per chat; a file goes on the rail every device of the peer
+  // reads (0014 "Sending"), and a peer with no common rail is refused.
+  test("capabilities: sent once with the accept, never again; the file rail follows the peer's set", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0", BOT_HOP_UPLOAD_NODE: node.hopUrl } });
+    const base = `http://127.0.0.1:${bot.bridgePort}`;
+    const authHeaders = { authorization: `Bearer ${bot.bridgeToken}` };
+    try {
+      const alice = await startPersona(node);
+      await alice.open("caps opener");
+      await alice.reply((m) => textOf(m) === "Echo: caps opener");
+      const sentCaps = await bot.waitFor((e) => e.event === "BOT_SENT_CAPABILITIES", { label: "the bot's capabilities" });
+      assert.equal(sentCaps.to, alice.accountHex);
+      const firstBatch = bot.events.find((e) => e.event === "BOT_OUTBOUND_SUBMITTED" && e.to === alice.accountHex);
+      assert.equal(firstBatch.messages, 2, "the accept and the capabilities in one statement");
+      for (const text of ["one", "two"]) {
+        await alice.send(text);
+        await alice.reply((m) => textOf(m) === `Echo: ${text}`);
+      }
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_CAPABILITIES").length, 1, "once per chat");
+
+      const sendFile = async (name) => {
+        const put = await fetch(`${base}/files/${alice.accountHex}/${name}`, { method: "PUT", headers: { ...authHeaders, "content-type": "text/plain" }, body: Buffer.from(`${name}\n`) });
+        assert.equal(put.status, 201);
+        const res = await fetch(`${base}/send`, { method: "POST", headers: { ...authHeaders, "content-type": "application/json" }, body: JSON.stringify({ chat_id: alice.accountHex, file_path: name }) });
+        return res.json();
+      };
+      // A capable peer that lists Bulletin, to a bot without Bulletin: HOP.
+      await alice.advertise(bot);
+      assert.equal((await sendFile("capable.txt")).success, true);
+      const hop = await bot.waitFor((e) => e.event === "BOT_SENT_FILE", { label: "the HOP file" });
+      assert.equal(hop.rail, "hop");
+      // A peer whose device reads only Bulletin: no common rail, refused.
+      await alice.advertise(bot, { ...DESKTOP_CAPS, fileVariants: [1], hopDialects: [] });
+      const refused = await sendFile("bulletin-only.txt");
+      assert.equal(refused.success, false);
+      await bot.waitFor((e) => e.event === "BOT_FILE_REFUSED" && /cannot receive files from this app/.test(e.reason), { label: "the refusal" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_FILE").length, 1);
+
+      await bot.stop();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      const peer = state.peers.find((p) => p.peerHex === alice.accountHex);
+      assert.ok(peer.cs, "the set sent to the peer persists (cs)");
+      assert.deepEqual(peer.pc.map((d) => d.c.fileVariants), [[1]], "the device's latest set persists (pc)");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("buttons: with the extension off, the reply is the fallback text", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0", BOT_PROTOCOL_EXTENSIONS: "none" } });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("buttons opener");
+      await alice.reply((m) => textOf(m) === "Echo: buttons opener");
+      await alice.send(buttonsBlock);
+      await alice.reply((m) => textOf(m) === "Echo: Pick one\n\n1. Echo\n2. Colour", { label: "the fallback list" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_BUTTONS").length, 0);
+      // "none" makes the bot a baseline client itself: it sends no capabilities.
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_CAPABILITIES").length, 0);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("buttons: kind 242 to a peer that listed it, press runs a turn, foreign press ignored", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const block = buttonsBlock;
+      const alice = await startPersona(node);
+      await alice.open("buttons opener");
+      await alice.reply((m) => textOf(m) === "Echo: buttons opener");
+
+      // A press for a message the bot never sent: ignored, and logged as the
+      // peer's extension (a log only).
+      await alice.sendRaw(remoteMessage(encodeOpaqueButtonPressMessage({ targetMessageId: "NOT-OURS", row: 0, index: 0 })));
+      await bot.waitFor((e) => e.event === "BOT_BUTTON_PRESS_IGNORED" && e.messageId === "NOT-OURS", { label: "the unknown press ignored" });
+      const observed = await bot.waitFor((e) => e.event === "BOT_PROTOCOL_EXTENSION_OBSERVED", { label: "the extension logged" });
+      assert.deepEqual([observed.peer, observed.kind], [alice.accountHex, "buttonPress"]);
+
+      // Spec 0013: after the peer listed kind 242, ONE kind-242 message
+      // carries the text and the rows.
+      await alice.advertise(bot);
+      await alice.send(block);
+      const sent = await bot.waitFor((e) => e.event === "BOT_SENT_BUTTONS", { label: "the buttons message" });
+      assert.deepEqual([sent.buttons, sent.oneShot], [2, false]);
+
+      // A press on it runs a brain turn with the label and the payload.
+      await alice.sendRaw(remoteMessage(encodeOpaqueButtonPressMessage({ targetMessageId: sent.messageId, row: 0, index: 1, payload: Uint8Array.of(1, 2) })));
+      const press = await bot.waitFor((e) => e.event === "BOT_RECEIVED_BUTTON_PRESS", { label: "the press" });
+      assert.deepEqual([press.messageId, press.row, press.index], [sent.messageId, 0, 1]);
+      await alice.reply((m) => textOf(m) === "Echo: [button] Colour (payload: 0102)", { label: "the press answered" });
+
+      // The same message id pressed by another peer is foreign: no turn.
+      const bob = await startPersona(node, { name: "bob" });
+      await bob.open("bob opener");
+      await bob.reply((m) => textOf(m) === "Echo: bob opener");
+      await bob.sendRaw(remoteMessage(encodeOpaqueButtonPressMessage({ targetMessageId: sent.messageId, row: 0, index: 1 })));
+      await bot.waitFor((e) => e.event === "BOT_BUTTON_PRESS_IGNORED" && e.from === bob.accountHex, { label: "the foreign press ignored" });
+      await bob.send("bob still here");
+      await bob.reply((m) => textOf(m) === "Echo: bob still here");
+      assert.deepEqual((await bob.incoming()).map(textOf).filter((t) => t.startsWith("Echo:")), ["Echo: bob opener", "Echo: bob still here"]);
+      // Bob never listed buttons: he gets the menu as numbered text, and a
+      // reply of a number is that button's press.
+      await bob.send(block);
+      await bob.reply((m) => textOf(m) === "Echo: Pick one\n\n1. Echo\n2. Colour", { label: "bob's fallback menu" });
+      await bob.send("2");
+      await bob.reply((m) => textOf(m) === "Echo: [button] Colour (payload: 0102)", { label: "bob's press by number" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_BUTTONS").length, 1, "only alice got kind 242");
+
+      await bot.stop();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      const alicePeer = state.peers.find((p) => p.peerHex === alice.accountHex);
+      assert.equal(alicePeer.bp[0][0], sent.messageId, "the sent buttons survive a restart");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0008: botInfo goes out on /start (then the greeting as a text) and
+  // with the first reply after the peer listed it (spec 0013: never to a
+  // baseline peer, so not with the accept of a new chat); an edit of
+  // botinfo.json raises the version; a peer's botInfo is stored and never
+  // answered (two bots must not loop).
+  test("bot info: sent after the peer listed it and on /start, a peer's botInfo stored and never answered", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pca-e2e-ws-"));
+    const botInfoFile = path.join(workspace, "botinfo.json");
+    fs.writeFileSync(botInfoFile, JSON.stringify({ name: "Guide", greeting: "Hi! Ask me about Polkadot." }));
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0", BOT_AI_WORKSPACE: workspace } });
+    try {
+      const startup = await bot.waitFor((e) => e.event === "BOT_BOTINFO", { label: "the startup botInfo log" });
+      assert.deepEqual([startup.kind, startup.version, startup.commands], [0, 1, 0], "echo brain: kind 0, no commands");
+      const alice = await startPersona(node);
+      await alice.open("info opener");
+      await alice.reply((m) => textOf(m) === "Echo: info opener");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_BOTINFO").length, 0, "a baseline peer gets no botInfo");
+      await alice.send("/start");
+      await alice.reply((m) => textOf(m) === "Echo: /start", { label: "/start is plain input for a baseline peer" });
+      await alice.advertise(bot);
+      await alice.send("listed");
+      await alice.reply((m) => textOf(m) === "Echo: listed");
+      const onReply = await bot.waitFor((e) => e.event === "BOT_SENT_BOTINFO", { label: "botInfo with the first reply after the capabilities" });
+      assert.deepEqual([onReply.to, onReply.version, onReply.on], [alice.accountHex, 1, "catch-up"]);
+
+      // The operator edits the file: the next send carries version 2.
+      fs.writeFileSync(botInfoFile, JSON.stringify({ name: "Guide", greeting: "Hi again!" }));
+      await alice.send("/start");
+      const onStart = await bot.waitFor((e) => e.event === "BOT_SENT_BOTINFO" && e.on === "start", { label: "botInfo on /start" });
+      assert.deepEqual([onStart.to, onStart.version], [alice.accountHex, 2]);
+      await alice.reply((m) => textOf(m) === "Hi again!", { label: "the greeting" });
+      assert.equal((await alice.incoming()).filter((m) => textOf(m) === "Echo: /start").length, 1, "/start after the capabilities is not brain input");
+
+      // Another bot's botInfo: stored and logged, never answered.
+      await alice.sendRaw(remoteMessage(encodeOpaqueBotInfoMessage({ kind: 1, name: "Peer bot", commands: [{ name: "help", description: "list commands" }], version: 3 })));
+      const got = await bot.waitFor((e) => e.event === "BOT_RECEIVED_BOTINFO", { label: "the peer's botInfo" });
+      assert.deepEqual([got.from, got.kind, got.name, got.version, got.commands], [alice.accountHex, 1, "Peer bot", 3, 1]);
+      await alice.sendRaw(remoteMessage(encodeOpaqueBotInfoMessage({ kind: 1, name: "Older", version: 2 })));
+      await bot.waitFor((e) => e.event === "BOT_RECEIVED_BOTINFO" && e.stale === true, { label: "the older botInfo is stale" });
+      await alice.send("after info");
+      await alice.reply((m) => textOf(m) === "Echo: after info");
+      assert.equal(
+        bot.events.filter((e) => e.event === "BOT_RECEIVED_TEXT").length, 4,
+        "two /start, two texts (the opener logs BOT_RECEIVED_OPENER); a botInfo never runs a turn",
+      );
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_BOTINFO").length, 2, "a received botInfo is not answered with ours");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_UNSUPPORTED_CONTENT").length, 0);
+
+      await bot.stop();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      const stored = state.peers.find((p) => p.peerHex === alice.accountHex).bi;
+      assert.deepEqual(stored, { kind: 1, name: "Peer bot", description: "", greeting: "", commands: [{ name: "help", description: "list commands" }], version: 3 });
+      assert.equal(JSON.parse(fs.readFileSync(path.join(workspace, "botinfo.state.json"), "utf8")).version, 2);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0007: a peer's transactionReference is a claim about the chain.
+  // The bot logs it and never answers it (two bots must not loop, and a
+  // reference alone is not proof of payment).
+  test("transaction reference: a peer's reference is logged and never answered", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("tx opener");
+      await alice.reply((m) => textOf(m) === "Echo: tx opener");
+      await alice.sendRaw(remoteMessage(encodeOpaqueTransactionReferenceMessage({ chainId: `0x${"00".repeat(32)}`, hash: `0x${"22".repeat(32)}`, status: 1, block: 123, note: "Top-up of 1 PAS", intentMessageId: "TX-1" })));
+      const got = await bot.waitFor((e) => e.event === "BOT_RECEIVED_TX_REFERENCE", { label: "the peer's reference" });
+      assert.deepEqual([got.from, got.status, got.block, got.hash, got.note, got.intentMessageId], [alice.accountHex, 1, 123, `0x${"22".repeat(32)}`, "Top-up of 1 PAS", "TX-1"]);
+      await alice.send("after ref");
+      await alice.reply((m) => textOf(m) === "Echo: after ref");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_RECEIVED_TEXT").length, 1, "a reference never runs a turn");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_UNSUPPORTED_CONTENT").length, 0);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0008 catch-up: a peer from before the bot had a document (no `bs`)
+  // gets botInfo with the bot's next reply, without asking, and only once
+  // per version; an edit of botinfo.json triggers exactly one more.
+  test("bot info: catch-up with the next reply, once per version", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "pca-e2e-ws-"));
+    const botInfoFile = path.join(workspace, "botinfo.json");
+    fs.writeFileSync(botInfoFile, JSON.stringify({ name: "Guide" }));
+    const env = { BOT_SUBSCRIBE: "0", BOT_AI_WORKSPACE: workspace };
+    // The peer's chat starts while the bot sends no botInfo at all.
+    let bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { ...env, BOT_PROTOCOL_EXTENSIONS: "deleted,buttons,typing,seen" } });
+    try {
+      const alice = await startPersona(node);
+      await alice.open("old chat");
+      await alice.reply((m) => textOf(m) === "Echo: old chat");
+      await bot.stop();
+      const before = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      assert.equal(before.peers.find((p) => p.peerHex === alice.accountHex).bs, undefined, "no botInfo sent yet");
+
+      bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: env });
+      const catchUps = () => bot.events.filter((e) => e.event === "BOT_SENT_BOTINFO");
+      await alice.advertise(bot);
+      await alice.send("first");
+      await alice.reply((m) => textOf(m) === "Echo: first");
+      const first = await bot.waitFor((e) => e.event === "BOT_SENT_BOTINFO", { label: "the catch-up botInfo" });
+      assert.deepEqual([first.to, first.version, first.on], [alice.accountHex, 1, "catch-up"]);
+      await alice.send("second");
+      await alice.reply((m) => textOf(m) === "Echo: second");
+      assert.equal(catchUps().length, 1, "the same version is never sent twice to the same peer");
+
+      // The operator edits the file: version 2 goes out once, with the next reply.
+      fs.writeFileSync(botInfoFile, JSON.stringify({ name: "Guide", greeting: "Hi again!" }));
+      await alice.send("third");
+      await alice.reply((m) => textOf(m) === "Echo: third");
+      const bumped = await bot.waitFor((e) => e.event === "BOT_SENT_BOTINFO" && e.version === 2, { label: "the version 2 catch-up" });
+      assert.equal(bumped.on, "catch-up");
+      await alice.send("fourth");
+      await alice.reply((m) => textOf(m) === "Echo: fourth");
+      assert.equal(catchUps().length, 2);
+
+      await bot.stop();
+      const after = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      assert.equal(after.peers.find((p) => p.peerHex === alice.accountHex).bs, 2, "bs persists the version sent");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   test("owed attachment survives kill -9 and re-processes after restart", async () => {
     const node = await startSandbox();
     const stateDir = tmpState();
@@ -1262,6 +1840,127 @@ describe("transport e2e", { concurrency: 8 }, () => {
       await bot.waitFor((e) => e.event === "BOT_SENT_TEXT", { label: "owed reply sent", timeoutMs: 20_000 });
       await waitFor(async () => (await alice.incoming()).filter((m) => textOf(m).startsWith("recovered-answer")).length === 2, { label: "the owed answer" });
       assert.equal(bot.events.filter((e) => e.event === "BOT_MEDIA_DOWNLOADED").length, 0, "the cached photo was not downloaded again (the pool entry is gone anyway)");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // Spec 0009 through the real bot process: the admin's roster arrives on its
+  // session, the bot opens a chat with the member it has never talked to,
+  // answers "hello all" with ONE envelope to both members, rejects a
+  // non-member, and stops sending once a roster drops it.
+  test("groups: join, fan-out to two members with one envelope id, non-member, removal (spec 0009)", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_SUBSCRIBE: "0" } });
+    try {
+      const alice = await startPersona(node, { name: "alice" });
+      const bob = await startPersona(node, { name: "bob" });
+      const carol = await startPersona(node, { name: "carol" });
+      // One opener at a time, each answered before the next (as the buttons test does).
+      for (const who of [alice, carol]) {
+        await who.open(`hi from ${who.name}`);
+        await who.reply((m) => textOf(m) === `Echo: hi from ${who.name}`, { label: `${who.name}'s opener echo` });
+      }
+      const groupId = "5E4B1C2D-0000-4000-8000-00000000A11C";
+      const info = (version, members) => remoteMessage(encodeOpaqueGroupInfoMessage({
+        groupId, name: "Test group", admin: alice.account, version, createdAt: Date.now(),
+        members: members.map(([account, username]) => ({ account, username, joinedAt: Date.now() })),
+      }));
+      const groupMessage = (seq, text, version = 1) => remoteMessage(encodeOpaqueGroupMessage({
+        groupId, infoVersion: version, seq, content: encodeOpaqueTextMessage({ messageId: "inner", timestamp: 0, text }),
+      }));
+      const say = (who, seq, text, version = 1) => who.sendRaw(groupMessage(seq, text, version));
+      await alice.sendRaw(info(1, [[alice.account, "alice"], [bob.account, "bob"], [`0x${BOT_ACCOUNT}`, BOT_USERNAME]]));
+      const joined = await bot.waitFor((e) => e.event === "BOT_GROUP_JOINED", { label: "BOT_GROUP_JOINED" });
+      assert.deepEqual([joined.group, joined.members, joined.version], [groupId, 3, 1]);
+      // bob never talked to the bot: the bot opens the chat to reach him.
+      await bot.waitFor((e) => e.event === "BOT_GROUP_REQUEST_OPENED" && e.to === bob.accountHex, { label: "request to bob" });
+      const request = await waitFor(async () => (await bob.api("GET", "/personas/bob/requests")).find((r) => r.direction === "incoming"), { label: "bob's incoming request" });
+      await bob.api("POST", `/personas/bob/requests/${request.requestId}/accept`, {});
+      await bot.waitFor((e) => e.event === "BOT_PEER_DEVICE_ADDED" && e.from === bob.accountHex, { label: "bob's accept" });
+
+      const hello = groupMessage(1, "hello all");
+      await alice.sendRaw(hello);
+      await bot.waitFor((e) => e.event === "BOT_GROUP_RECEIVED" && e.kind === "text", { label: "BOT_GROUP_RECEIVED" });
+      const reply = await bot.waitFor((e) => e.event === "BOT_GROUP_SENT" && e.kind === "text", { label: "the group reply" });
+      assert.deepEqual(reply.to.sort(), [alice.accountHex, bob.accountHex].sort(), "one reply to both members");
+      assert.equal(typeof reply.messageId, "string");
+      assert.equal(reply.seq, 2, "seq 1 was the botInfo sent on join");
+      // The same envelope again (a resend): answered once.
+      await alice.sendRaw(hello);
+      // A non-member's group message is dropped.
+      await say(carol, 1, "let me in");
+      const rejected = await bot.waitFor((e) => e.event === "BOT_GROUP_MESSAGE_REJECTED" && e.from === carol.accountHex, { label: "carol rejected" });
+      assert.equal(rejected.reason, "non-member");
+      // bob leaves: the fan-out stops reaching him.
+      await bob.sendRaw(remoteMessage(encodeOpaqueGroupLeaveMessage({ groupId })));
+      await bot.waitFor((e) => e.event === "BOT_GROUP_MEMBER_LEFT" && e.from === bob.accountHex, { label: "bob left" });
+      await say(alice, 2, "just us");
+      const second = await bot.waitFor((e) => e.event === "BOT_GROUP_SENT" && e.kind === "text" && e.seq === 3, { label: "the reply after the leave" });
+      assert.deepEqual(second.to, [alice.accountHex]);
+      // Roster v2 without the bot: it stops answering the group.
+      await alice.sendRaw(info(2, [[alice.account, "alice"]]));
+      await bot.waitFor((e) => e.event === "BOT_GROUP_REMOVED", { label: "BOT_GROUP_REMOVED" });
+      await say(alice, 3, "anyone?", 2);
+      const dropped = await bot.waitFor((e) => e.event === "BOT_GROUP_MESSAGE_REJECTED" && e.from === alice.accountHex, { label: "dropped after removal" });
+      assert.equal(dropped.reason, "removed");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_GROUP_SENT" && e.kind === "text").length, 2, "no reply to the resend, the non-member or after removal");
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_TEXT" && e.to === bob.accountHex).length, 0, "nothing went to bob 1:1");
+      await bot.stop();
+      const state = JSON.parse(fs.readFileSync(path.join(stateDir, "session-state.json"), "utf8"));
+      assert.deepEqual([state.groups[0].id, state.groups[0].st, state.groups[0].q], [groupId, "removed", 3], "the roster and seq persist");
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  // The direct-engine path (what a claude bot runs): the prompt carries the
+  // group context, typing (opted in here; off by default) fans out while the
+  // turn runs, the answer reaches both members as one envelope.
+  test("groups: a direct-engine turn sees the group context and fans typing and the answer out (spec 0009)", async () => {
+    const node = await startSandbox();
+    const stateDir = tmpState();
+    const bot = await startBot({
+      endpoint: node.url, apiUrl: node.apiUrl, stateDir,
+      extraEnv: {
+        BOT_SUBSCRIBE: "0",
+        BOT_PROTOCOL_EXTENSIONS: "deleted,buttons,typing,seen,botinfo,txref,groups",
+        BOT_LOG_LEVEL: "debug",
+        BOT_BRAIN: "claude",
+        BOT_AI_CMD: process.execPath,
+        // The mock CLI records each prompt, then answers after a second.
+        BOT_AI_ARGS: JSON.stringify(["-e", `require("fs").appendFileSync(${JSON.stringify(path.join(stateDir, "prompts.log"))}, process.argv[1] + "\\n"); setTimeout(() => console.log(JSON.stringify({ type: "result", result: "ok" })), 1000);`, "__PROMPT__"]),
+        BOT_THINKING_TEXT: "",
+      },
+    });
+    try {
+      const alice = await startPersona(node, { name: "alice" });
+      const bob = await startPersona(node, { name: "bob" });
+      await alice.open("hi");
+      await alice.reply((m) => textOf(m).startsWith("ok"), { label: "the opener answer" });
+      const groupId = "7A7A7A7A-0000-4000-8000-00000000A11C";
+      await alice.sendRaw(remoteMessage(encodeOpaqueGroupInfoMessage({
+        groupId, name: "Tea club", admin: alice.account, version: 1, createdAt: Date.now(),
+        members: [[alice.account, "alice"], [bob.account, "bob"], [`0x${BOT_ACCOUNT}`, BOT_USERNAME]].map(([account, username]) => ({ account, username, joinedAt: 1 })),
+      })));
+      await bot.waitFor((e) => e.event === "BOT_GROUP_JOINED", { label: "BOT_GROUP_JOINED" });
+      await alice.sendRaw(remoteMessage(encodeOpaqueGroupMessage({ groupId, infoVersion: 1, seq: 1, content: encodeOpaqueTextMessage({ messageId: "i", timestamp: 0, text: "who is here?" }) })));
+      const typing = await bot.waitFor((e) => e.event === "BOT_GROUP_SENT" && e.kind === "typing", { label: "group typing" });
+      assert.equal(typing.seq, 1, "typing does not advance seq (the botInfo on join was seq 1)");
+      const reply = await bot.waitFor((e) => e.event === "BOT_GROUP_SENT" && e.kind === "text", { label: "the group answer" });
+      assert.deepEqual(reply.to.sort(), [alice.accountHex, bob.accountHex].sort());
+      assert.equal(reply.seq, 2);
+      const prompts = fs.readFileSync(path.join(stateDir, "prompts.log"), "utf8");
+      assert.match(prompts, /\[group Tea club\] alice: who is here\?/, "the brain sees the group and the sender");
+      assert.match(prompts, /You are in the group Tea club with 3 people; address the sender by name\. Do not send tx \(transaction\) buttons in a group\./, "the persona hint rides the group turn");
+      assert.equal(prompts.split("You are in the group").length - 1, 1, "and only the group turn");
+      // The answer went to the group, not to alice 1:1 (only her opener's answer did).
+      assert.equal(bot.events.filter((e) => e.event === "BOT_SENT_TEXT" && e.to === alice.accountHex).length, 1);
     } finally {
       await bot.stop();
       await node.close();

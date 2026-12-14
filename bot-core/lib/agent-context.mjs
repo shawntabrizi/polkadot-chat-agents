@@ -14,6 +14,21 @@ Priorities or boundaries:
 -->
 `;
 
+// Spec 0006; the block format is parsed by lib/buttons-block.mjs.
+export const BUTTONS_HINT = "Buttons: the chat app renders a trailing fenced ```buttons block in your reply as real clickable buttons. "
+  + "When the user asks for buttons, or should pick from a few choices, you MUST end the reply with exactly one block holding JSON "
+  + "{\"rows\":[[{\"label\":\"Yes\",\"action\":{\"command\":\"yes\"}}]],\"oneShot\":false}; "
+  + "an action is {\"command\":text sent back to you as the user's next message}, {\"callback\":string echoed back to you as \"[button] <label> (payload: <hex>)\"} "
+  + "or {\"url\":\"https://...\"}; at most 8 rows of 4 buttons, labels up to 40 characters; put nothing after the block. "
+  + "Labels are at most 40 characters: a few words, never a sentence; put the full text of an answer in the message and use short labels like A, B, C or the key words. "
+  + "Exact form, no other: a line ```buttons (not ``` or ```json), then the {\"rows\":[[...]]} object (never a bare array), then a line ```, and the reply ends there.";
+
+// Spec 0009: one line when the turn comes from a group room. The message
+// itself arrives as "[group <name>] <sender>: <text>". In v1 a bot SHOULD NOT
+// send tx buttons (spec 0007 intents) in a group (M12c ruling).
+export const groupHint = ({ name, size }) =>
+  `You are in the group ${name} with ${size} people; address the sender by name. Do not send tx (transaction) buttons in a group.`;
+
 const modelPolicyText = (modelPolicy) => {
   if (modelPolicy == null) return "open";
   if (Array.isArray(modelPolicy) && modelPolicy.length > 0) {
@@ -36,6 +51,8 @@ export const buildOperatorContext = ({
   model,
   modelPolicy,
   commands,
+  buttons = false, // spec 0006: this peer can render a buttons message
+  group = null, // spec 0009: { name, size } when the turn comes from a group
   docsUrl = OPERATOR_CONTEXT_DOCS_URL,
 } = {}) => {
   const normalizedPolicy = createToolPolicy(policy);
@@ -54,6 +71,8 @@ export const buildOperatorContext = ({
   ];
   if (tools.includes("read")) lines.push("Attachments: incoming files are staged in a per-turn attachment directory.");
   if (tools.includes("write")) lines.push("Generated files placed in the per-turn output directory are sent back.");
+  if (buttons) lines.push(BUTTONS_HINT);
+  if (group) lines.push(groupHint(group));
   lines.push(
     "Replies are read on a phone: keep them short and use no Markdown tables. The transport adds the status receipt; do not write one.",
     `Docs: ${docsUrl}`,

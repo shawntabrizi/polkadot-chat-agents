@@ -153,12 +153,16 @@ export const createOutboundLanes = ({
       // answer) land before packing, so they ride one statement, not N.
       await new Promise((resolve) => setImmediate(resolve));
       while (lane.queue.length > 0) {
-        const extending = lane.current != null;
-        if (extending && lane.current.extensions >= maxExtensions) { blocked = true; return armGrace(peerHex, lane); }
-        const batch = packBatch(peerHex, lane, extending ? lane.current.entries : []);
+        // Snapshot the slot: an ACK that lands during the submit below clears
+        // lane.current, and the bookkeeping after the await must describe the
+        // statement that was actually extended, not the cleared slot.
+        const prior = lane.current;
+        const extending = prior != null;
+        if (extending && prior.extensions >= maxExtensions) { blocked = true; return armGrace(peerHex, lane); }
+        const batch = packBatch(peerHex, lane, extending ? prior.entries : []);
         if (!batch) { blocked = true; return armGrace(peerHex, lane); }
-        const newEntries = batch.entries.filter((e) => !extending || !lane.current.entries.includes(e));
-        const droppedBySupersede = extending ? lane.current.entries.filter((e) => !batch.entries.includes(e)) : [];
+        const newEntries = batch.entries.filter((e) => !extending || !prior.entries.includes(e));
+        const droppedBySupersede = extending ? prior.entries.filter((e) => !batch.entries.includes(e)) : [];
         try {
           await submitPayload(peerHex, batch.payload, { forceIdentity: batch.flag });
         } catch (e) {
@@ -176,12 +180,15 @@ export const createOutboundLanes = ({
         lane.current = {
           requestId: batch.requestId,
           entries: batch.entries,
-          extensions: extending ? lane.current.extensions + 1 : 0,
+          extensions: extending ? prior.extensions + 1 : 0,
           forceIdentity: batch.flag,
           // An extension refreshes the window: the statement in the slot is new.
           submittedAt: now(),
         };
-        if (extending) log("BOT_OUTBOUND_EXTENDED", { to: peerHex, messages: batch.entries.length, extensions: lane.current.extensions });
+        // One of these two per statement submission (the budget unit of
+        // efficiency.md); `added` counts the messages this submission first carried.
+        if (extending) log("BOT_OUTBOUND_EXTENDED", { to: peerHex, messages: batch.entries.length, added: newEntries.length, extensions: lane.current.extensions });
+        else log("BOT_OUTBOUND_SUBMITTED", { to: peerHex, messages: batch.entries.length });
       }
     } finally {
       lane.pumping = false;
@@ -243,6 +250,25 @@ export const createOutboundLanes = ({
       }
       lanes.delete(peerHex);
       return true;
+    },
+
+    // RFC-0003 sender cases for one of our own messages. A QUEUED entry was
+    // never part of a submitted statement (case 1): remove it, and the peer
+    // never sees a trace. An entry in the CURRENT un-ACKed batch (case 2) is
+    // left alone here: the caller drops it by enqueueing its deletion with
+    // `supersedes`, which re-encodes the batch without it. Returns "queued",
+    // "current", or null (not held: never ours, ACKed, or taken over).
+    drop(peerHex, messageId) {
+      const lane = lanes.get(peerHex);
+      if (!lane || !messageId) return null;
+      const index = lane.queue.findIndex((e) => e.messageId === messageId);
+      if (index >= 0) {
+        const [entry] = lane.queue.splice(index, 1);
+        entry.submitted.resolve();
+        entry.delivered.resolve(false);
+        return "queued";
+      }
+      return lane.current?.entries.some((e) => e.messageId === messageId) ? "current" : null;
     },
 
     hasPending(peerHex) {

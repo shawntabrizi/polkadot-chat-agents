@@ -32,9 +32,12 @@
 //                              progress callback or null
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { buildOperatorContext, OPERATOR_CONTEXT_MARKER } from "./agent-context.mjs";
+import { parseButtonsBlock } from "./buttons-block.mjs";
 import { commandCatalog, createCommandHandler } from "./commands.mjs";
 
 const NATIVE_CONTEXT_FILE_ENGINES = new Set(["codex", "opencode", "kimi"]);
@@ -117,6 +120,9 @@ const norm = (hex) => String(hex).trim().replace(/^0x/i, "").toLowerCase();
 const TOOL_MARKUP_BLOCK = /<function_calls>[\s\S]*?<\/function_calls>|<invoke\b[\s\S]*?<\/invoke>|<\/?function_calls>/g;
 // Shown to the peer whenever markup was removed: the model wanted a tool, so
 // say why nothing happened and who can change that.
+// The engine turn for a chat request that arrived with no opener text.
+export const EMPTY_OPENER_PROMPT = "A new contact just opened a chat with you and said nothing yet. Greet them in one or two sentences in your persona.";
+
 export const TOOL_MARKUP_NOTE = "Tools are disabled for this bot, so I can't run commands or read files here. Its operator can enable them with --allowed-tools (for example: pca run <bot> --allowed-tools read,write,bash).";
 export const stripToolMarkup = (text) => {
   const value = String(text ?? "");
@@ -264,6 +270,10 @@ export const createAgentRuntime = ({
   agentUid = null,
   agentGid = null,
   agentEnv = {}, // explicit non-secret variables for a custom agent CLI
+  // lib/web-guard.mjs instance when the engine's web tools must go through the
+  // pca egress guard. Each turn gets its own proxy and budget; a turn whose
+  // guard cannot start fails instead of running with open egress.
+  webGuard = null,
   parentEnv = process.env,
   renderMessage, // (msg) -> verbatim prompt text (transport owns message shape)
   // Deterministic pca facts plus an optional operator-owned PERSONA.md. Direct
@@ -386,6 +396,10 @@ export const createAgentRuntime = ({
   }
 
   const cleanupPrivateStagingRoot = () => {
+    if (localStagingRoot) {
+      try { fs.rmSync(localStagingRoot, { recursive: true, force: true, maxRetries: 2 }); } catch { /* best effort */ }
+      localStagingRoot = null;
+    }
     if (!privateStagingRoot) return;
     try { fs.rmSync(privateStagingRoot, { recursive: true, force: true, maxRetries: 2 }); }
     catch (error) { log("BOT_ATTACHMENT_STAGING_ROOT_CLEANUP_FAILED", { error: String(error?.message ?? error) }); }
@@ -614,7 +628,7 @@ export const createAgentRuntime = ({
     effortLevels: engine?.effortLevels ?? null,
     hasProjects: (workspaces?.size ?? 0) > 0,
   });
-  const buildTurnOperatorContext = (turnModel) => {
+  const buildTurnOperatorContext = (turnModel, peerHex = null, sessionKey = peerHex) => {
     if (operatorContext == null) return "";
     let facts = "";
     if (operatorContext.enabled !== false) {
@@ -625,6 +639,9 @@ export const createAgentRuntime = ({
         model: turnModel,
         modelPolicy: allowedModels,
         commands: contextCommands,
+        buttons: peerHex != null && typeof operatorContext.buttons === "function" && operatorContext.buttons(peerHex) === true,
+        // Spec 0009: a group turn runs under the group's session key.
+        group: sessionKey != null && typeof operatorContext.group === "function" ? operatorContext.group(sessionKey) ?? null : null,
         docsUrl: operatorContext.docsUrl,
       });
     }
@@ -750,7 +767,7 @@ export const createAgentRuntime = ({
   // have (kimi: `Session "x" not found.` / a session from another directory;
   // claude: `No conversation found with session ID`).
   const STALE_RESUME_PATTERN = /session ["']?[^"'\n]*["']? not found|no conversation found|different directory/i;
-  const runEngine = (peerHex, userText, onAction = null, onPartial = null, cwd = workspace, job = null, outputDir = null, sessionKey = peerHex, attachmentDir = null) => new Promise((resolve) => {
+  const runEngine = (peerHex, userText, onAction = null, onPartial = null, cwd = workspace, job = null, outputDir = null, sessionKey = peerHex, attachmentDir = null, webTurn = null) => new Promise((resolve) => {
     const k = norm(sessionKey);
     if (job?.cancelled) { resolve({ stopped: true }); return; }
     let child;
@@ -761,7 +778,7 @@ export const createAgentRuntime = ({
     try {
       resume = peerResume.get(k) ?? null;
       const effort = peerEffortOverrides.get(k) ?? reasoning ?? "";
-      const turnOperatorContext = buildTurnOperatorContext(turnModel);
+      const turnOperatorContext = buildTurnOperatorContext(turnModel, peerHex, k);
       let prompt = userText;
       if (NATIVE_CONTEXT_FILE_ENGINES.has(engineName)) {
         const prepared = prepareNativeContext(cwd, turnOperatorContext);
@@ -799,6 +816,7 @@ export const createAgentRuntime = ({
         ...childEnv,
         ...(turnEnvironment ?? {}),
         ...(outputDir ? { PCA_OUTPUT_DIR: outputDir } : {}),
+        ...(webTurn?.env ?? {}),
       };
       const options = { stdio: ["ignore", "pipe", "pipe"], cwd, env, detached: true };
       if (childUid != null) options.uid = childUid;
@@ -908,7 +926,7 @@ export const createAgentRuntime = ({
         peerResume.delete(k);
         persist();
         log("BOT_AI_RESUME_DROPPED", { to: peerHex, stderr: err.trim().slice(-200) });
-        runEngine(peerHex, userText, onAction, onPartial, cwd, job, outputDir, sessionKey, attachmentDir).then(finish);
+        runEngine(peerHex, userText, onAction, onPartial, cwd, job, outputDir, sessionKey, attachmentDir, webTurn).then(finish);
         return;
       }
       // Classify the failure so the operator knows the remedy (re-auth vs. retry).
@@ -919,23 +937,68 @@ export const createAgentRuntime = ({
   });
 
   // Stage media only when a worker actually starts a turn. Doing it before the
-  // global queue would let queued requests duplicate the bounded media cache
-  // into the workspace. The per-turn directory is private and always removed
-  // after the CLI exits, including failures and /stop.
-  const stageAttachmentsForTurn = (turnCwd, attachments) => {
-    let stageDir = null;
+  // global queue would let queued requests duplicate the bounded media cache.
+  //
+  // Layout: <staging root>/<peer>/<turn>/. The staging root is never inside
+  // the workspace: a workspace-scoped Read grant would otherwise cover every
+  // peer's staged files, and concurrent turns of other peers could read them.
+  // The brain is named only its own turn directory (the runners grant exactly
+  // that path), and the turn directory is removed when the turn ends, on
+  // success, failure and /stop alike. In a privileged deployment the root and
+  // each peer directory are root-owned 0711, so the dropped agent can reach a
+  // path it was given but cannot list a sibling.
+  let localStagingRoot = null;
+  const attachmentStagingRoot = () => {
+    if (needsPrivilegedStaging) {
+      if (!privateStagingRoot) throw new Error("private attachment staging is unavailable");
+      return privateStagingRoot;
+    }
+    if (!localStagingRoot) {
+      localStagingRoot = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pca-staged-"));
+      fs.chmodSync(localStagingRoot, 0o700);
+    }
+    return localStagingRoot;
+  };
+  // A peer key is an account hex in practice; anything else is hashed so it
+  // can never name a path outside the staging root.
+  const stagingPeerName = (peerHex) => {
+    const key = norm(peerHex);
+    return /^[0-9a-f]{1,128}$/.test(key)
+      ? key
+      : `h${createHash("sha256").update(String(peerHex)).digest("hex").slice(0, 32)}`;
+  };
+  const createTurnStagingDirectory = (peerHex) => {
+    const peerDir = path.join(attachmentStagingRoot(), stagingPeerName(peerHex));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.mkdirSync(peerDir, { mode: needsPrivilegedStaging ? 0o711 : 0o700 });
+      } catch (error) {
+        if (error?.code !== "EEXIST") throw error;
+      }
+      const stat = fs.lstatSync(peerDir);
+      if (!stat.isDirectory() || (needsPrivilegedStaging && !isRootOwnedNonWritableDirectory(stat))) {
+        throw new Error("peer staging directory is not a protected directory");
+      }
+      try {
+        // Keep root ownership until every source copy and metadata chmod/chown
+        // has completed. Handing ownership over early would let the agent race
+        // a predictable destination name with a symlink.
+        const turnDir = fs.mkdtempSync(path.join(peerDir, "turn-"));
+        fs.chmodSync(turnDir, 0o700);
+        return { peerDir, turnDir };
+      } catch (error) {
+        // Another turn of this peer removed the empty peer directory between
+        // our mkdir and mkdtemp. Create it again once.
+        if (error?.code !== "ENOENT" || attempt > 0) throw error;
+      }
+    }
+  };
+  const stageAttachmentsForTurn = (peerHex, attachments) => {
+    let staged = null;
     const originalPaths = [];
     const ensureDir = () => {
-      if (stageDir) return stageDir;
-      if (needsPrivilegedStaging && !privateStagingRoot) {
-        throw new Error("private attachment staging is unavailable");
-      }
-      // Keep root ownership until every source copy and metadata chmod/chown
-      // has completed. Handing ownership over early would let the agent race a
-      // predictable destination name with a symlink.
-      stageDir = fs.mkdtempSync(path.join(privateStagingRoot ?? turnCwd, ".pca-attachment-"));
-      fs.chmodSync(stageDir, 0o700);
-      return stageDir;
+      if (!staged) staged = createTurnStagingDirectory(peerHex);
+      return staged.turnDir;
     };
     for (const [index, attachment] of (attachments ?? []).entries()) {
       if (!attachment.downloaded || !attachment.path) continue;
@@ -953,17 +1016,20 @@ export const createAgentRuntime = ({
     }
     // With a privileged transport, only expose the complete directory after
     // all root-owned file operations have finished.
-    if (stageDir && childUid != null) {
-      try { fs.chownSync(stageDir, childUid, childGid ?? childUid); }
+    if (staged && childUid != null) {
+      try { fs.chownSync(staged.turnDir, childUid, childGid ?? childUid); }
       catch (error) { log("BOT_ATTACHMENT_STAGE_FAILED", { error: String(error?.message ?? error) }); }
     }
     return {
-      attachmentDir: stageDir,
+      attachmentDir: staged?.turnDir ?? null,
       cleanup: () => {
         for (const [attachment, source] of originalPaths) attachment.path = source;
-        if (!stageDir) return;
-        try { fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 2 }); }
+        if (!staged) return;
+        try { fs.rmSync(staged.turnDir, { recursive: true, force: true, maxRetries: 2 }); }
         catch (error) { log("BOT_ATTACHMENT_CLEANUP_FAILED", { error: String(error?.message ?? error) }); }
+        // The peer directory goes too once its last turn ends. A concurrent
+        // turn of the same peer keeps it (ENOTEMPTY).
+        try { fs.rmdirSync(staged.peerDir); } catch { /* still in use, or gone */ }
       },
     };
   };
@@ -1000,7 +1066,14 @@ export const createAgentRuntime = ({
     // `peerHex` is always the transport delivery target. A transport can give
     // a threaded message a distinct `sessionKey` so native model memory and
     // commands stay isolated without changing where replies are published.
-    async handleMessage(peerHex, msg) {
+    // `onAnswer` runs just before the brain's answer goes out, and never for
+    // a command, busy, error-fallback, /stop, or shutdown reply: a metered
+    // bot charges only the turns that call it.
+    // `greeting` marks an empty chat-request opener: its turn runs on
+    // EMPTY_OPENER_PROMPT (so the greeting stays in the persona), never calls
+    // onAnswer (a synthetic greeting is free), and falls back to `greeting`
+    // itself if the engine fails. Any other empty prompt runs no turn.
+    async handleMessage(peerHex, msg, { onAnswer, greeting = null } = {}) {
       const k = norm(msg?.sessionKey ?? peerHex);
       const deliveryKey = norm(peerHex);
       // A transport may attach an opaque immutable delivery context (for
@@ -1008,7 +1081,7 @@ export const createAgentRuntime = ({
       // prompt, but follows every reply/progress callback so concurrent model
       // sessions sharing one delivery conversation cannot cross-route output.
       const deliveryContext = msg?.deliveryContext ?? null;
-      const { deliveryContext: _ignoredDeliveryContext, ...messageForPrompt } = msg ?? {};
+      let { deliveryContext: _ignoredDeliveryContext, ...messageForPrompt } = msg ?? {};
       // T3ams channel messages preserve their raw `@bot …` prompt for the
       // model, but may supply the slash-command suffix separately. Other
       // transports and DMs continue to use their raw text as before.
@@ -1018,6 +1091,14 @@ export const createAgentRuntime = ({
         log("BOT_COMMAND", { from: peerHex, command: commandInput.split(/\s/)[0] });
         await sendReply("sendText", peerHex, commandReply, deliveryContext);
         return true;
+      }
+      // An empty prompt never reaches the engine CLI (`claude -p ""` fails
+      // with "Input must be provided"). An empty opener is greeted instead.
+      const greetingTurn = !String(renderMessage(messageForPrompt) ?? "").trim();
+      if (greetingTurn) {
+        log("BOT_AI_SKIPPED_EMPTY", { to: peerHex, fallback: greeting ? "greeting" : "none" });
+        if (!greeting) return true;
+        messageForPrompt = { ...messageForPrompt, text: EMPTY_OPENER_PROMPT };
       }
       // The turn's cwd: shared workspace or the peer's chosen project/
       // worktree. Worktree prep can fail (not a repo, bad branch) — answer
@@ -1041,9 +1122,11 @@ export const createAgentRuntime = ({
       let artifactHandoff = null;
       try {
         const result = await queueEngineTurn(peerHex, async (job) => {
-          const stagedAttachments = stageAttachmentsForTurn(turnCwd, msg.attachments);
+          const stagedAttachments = stageAttachmentsForTurn(peerHex, msg.attachments);
           let outputDir = null;
+          let webTurn = null;
           try {
+            if (webGuard) webTurn = await webGuard.openTurn(peerHex);
             if (supportsArtifactDelivery) {
               try { outputDir = createTurnOutputDirectory(turnCwd); }
               catch (error) { log("BOT_ARTIFACT_OUTPUT_DIR_FAILED", { to: peerHex, error: String(error?.message ?? error) }); }
@@ -1066,6 +1149,7 @@ export const createAgentRuntime = ({
               outputDir,
               k,
               stagedAttachments.attachmentDir,
+              webTurn,
             );
             if (engineResult && !engineResult.stopped && outputDir) {
               // The callback must never receive a path still writable by the
@@ -1077,6 +1161,7 @@ export const createAgentRuntime = ({
           } finally {
             stagedAttachments.cleanup();
             cleanupTurnOutputDirectory(outputDir);
+            await webTurn?.close();
           }
         }, k);
         // A user /stop is a completed action, but a process-wide shutdown must
@@ -1089,7 +1174,8 @@ export const createAgentRuntime = ({
         if (!result) {
           if (shuttingDown) return false;
           // Don't leave the user hanging after the "thinking" placeholder.
-          await sendReply("deliver", peerHex, "Sorry — I couldn't reach my agent just now. Please try again in a moment.", deliveryContext);
+          // A new contact's first sight is the greeting, not an apology.
+          await sendReply("deliver", peerHex, greetingTurn ? greeting : "Sorry — I couldn't reach my agent just now. Please try again in a moment.", deliveryContext);
           return true;
         }
         // A shutdown that happens after the child exits but before a reply
@@ -1104,8 +1190,15 @@ export const createAgentRuntime = ({
             introducedPeers.add(deliveryKey);
             trimSet(introducedPeers, peerCap);
             persist();
-            outgoing += "\n\n(Tip: send /help to see my commands.)";
+            // A trailing ```buttons block must stay last (spec 0006), so the
+            // tip goes before it.
+            const tip = "(Tip: send /help to see my commands.)";
+            const block = parseButtonsBlock(outgoing) ? outgoing.lastIndexOf("```buttons") : -1;
+            outgoing = block >= 0
+              ? [outgoing.slice(0, block).trimEnd(), tip, outgoing.slice(block)].filter(Boolean).join("\n\n")
+              : `${outgoing}\n\n${tip}`;
           }
+          if (!greetingTurn) onAnswer?.();
           await sendTurn(
             peerHex,
             outgoing,
