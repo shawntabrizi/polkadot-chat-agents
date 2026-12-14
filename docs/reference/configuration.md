@@ -573,6 +573,7 @@ The `pcdmeter` hint, for example:
 | `BOT_LIVE_PROGRESS` | `1` | `0` = placeholder and terminal status line only (no per-tool progress frames). |
 | `BOT_LIVE_TTL_MS` | 600000 | A placeholder never finalized resolves to a timeout note. |
 | `BOT_LIVE_TIMEOUT_TEXT` | auto | That timeout note's text. |
+| `BOT_COMPACTION_LOST_TEXT` | auto | The note sent to a peer when a compacted-messages entry (RFC 0002) cannot be loaded within 24 h. |
 | `BOT_OUTBOUND_ACK_GRACE_MS` | 60000 | How long an un-ACKed statement holds the channel slot before a queued one takes over. |
 | `BOT_PROTOCOL_EXTENSIONS` | all but `typing` | Protocol extensions the bot may send; each goes only to a peer whose every device listed its kind in `capabilities` (spec 0013): `deleted` (RFC-0003), `buttons` (spec 0006), `typing` and `seen` (spec 0005), `botinfo` (spec 0008), `txref` (spec 0007 transaction references), `groups` (spec 0009 fan-out groups; off = every group kind is ignored). Unset = every one except `typing` (a bot does not send typing: each signal is one Statement Store submission, and the client shows a local "working" state for a known bot); `none` = none, and the bot sends no capabilities (a baseline client, as a phone); a comma list = only those named (the only way to turn `typing` on). With `buttons` off, or to a peer that did not list buttons, buttons go out as a numbered text list. Receiving every extension is always on. |
 | `BOT_LOG_LEVEL` | unset | `debug` also prints debug events (`BOT_RECEIVED_TYPING`, `BOT_RECEIVED_SEEN`), marked `level: "debug"`. |

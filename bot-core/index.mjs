@@ -93,7 +93,8 @@ import { createGroupsV2 } from "./lib/groups-v2.mjs";
 import { createGroupAdmin, isGroupAdminCommand } from "./lib/group-admin.mjs";
 import { groupExpiryFactory, pairwiseSecret } from "./lib/group-keys.mjs";
 import { createWorkspaces } from "./lib/workspaces.mjs";
-import { downloadP2PFile, uploadP2PFile, validateHopUrl } from "./lib/hop-client.mjs";
+import { downloadP2PFile, fetchCompactionEntry, uploadP2PFile, validateHopUrl } from "./lib/hop-client.mjs";
+import { createCompactionQueue } from "./lib/compactions.mjs";
 import { bulletinConfig, createBulletin, createUploadBudget } from "./lib/bulletin.mjs";
 import { makePng, pngDimensions } from "./lib/png.mjs";
 import { createMediaStore } from "./lib/media-store.mjs";
@@ -141,6 +142,7 @@ import {
   decodeEncryptedChatRequestPayload,
   verifyChatRequestIdentityProof,
   decodeSessionStatementPayload,
+  decodeCompactionBatch,
   encodeNativeChatRequestV2,
   encodeOpaqueTextMessage,
   encodeOpaqueRichTextMessage,
@@ -2845,6 +2847,12 @@ const snapshotState = () => ({
   groups2: groupsV2.snapshot(),
   groupJoins: groupAdmin.snapshot(),
   ...(dao ? { dao: dao.snapshot() } : {}),
+  // RFC 0002: compaction references ACKed but not yet expanded. The claim
+  // ticket (t) is key material, like the attachment tickets above.
+  compactions: compactionQueue.snapshot().map((c) => ({
+    k: c.key, p: c.peerHex, s: c.sender, i: c.identifierHex, t: c.ticketHex, u: c.wssUrl, m: c.messageId,
+    at: c.at, n: c.attempts, nx: c.nextAt,
+  })),
 });
 const greetedPeers = new Set(); // peers we've sent a first-contact greeting (once ever)
 const persist = () => { if (stateStore) stateStore.save(snapshotState()); };
@@ -3113,6 +3121,52 @@ pumpOwed = () => {
   if (deferred > 0) log("BOT_OWED_BACKPRESSURE", { deferred, remaining: owedReplies.size });
 };
 
+// ---------- compacted messages (chat-spec RFC 0002) ----------
+// Expand one journaled reference: fetch the HOP entry, decode the batch, and
+// feed it through ingestRequest on the peer's own statement lane (so it never
+// races that peer's live statements). The allowlist is checked again: the
+// operator may have changed it since the reference arrived.
+const runCompaction = async (entry) => {
+  const k = entry.peerHex;
+  if (!sessions.get(k)) return { outcome: "dropped", reason: "no session with the peer" };
+  const groupOnly = !isAllowed(k);
+  if (groupOnly && !groupAdmitted(k)) return { outcome: "dropped", reason: "peer no longer allowed" };
+  const fetched = await fetchCompactionEntry({
+    wssUrl: entry.wssUrl,
+    identifier: hexToBytes(entry.identifierHex),
+    claimTicket: hexToBytes(entry.ticketHex),
+    fallbackNodes: networkProfile?.bulletin?.hopEndpoints ?? [],
+    maxRpcFrameBytes: hopRpcFrameMaxBytes,
+    allowInsecure: hopAllowInsecure,
+    allowedNodes: hopAllowedNodes.length ? hopAllowedNodes : null,
+    log,
+  });
+  let messages;
+  try { messages = decodeCompactionBatch(fetched.batch); }
+  catch (error) { throw Object.assign(new Error(`unreadable compaction batch: ${String(error?.message ?? error)}`), { retryable: false }); }
+  const task = statementDispatcher.run(`session:${k}`, () => ingestRequest(k, `compaction:${entry.identifierHex}`, messages, {
+    groupOnly,
+    senderAccountId: hexToBytes(entry.sender || k),
+    ack: async () => {},
+  }));
+  if (!task) return { outcome: "deferred" };
+  if ((await task) === "deferred") return { outcome: "deferred" };
+  return { outcome: "handled", ack: fetched.ack, messages: messages.length, source: fetched.source };
+};
+const compactionGiveUpText = env.BOT_COMPACTION_LOST_TEXT
+  ?? "⚠️ Some of your messages reached me only as a reference I could not load, so I never saw them. Please send them again.";
+const compactionQueue = createCompactionQueue({
+  run: runCompaction,
+  persist: () => persistCritical(),
+  log,
+  // The phone already shows those messages as delivered; only the sender can
+  // repair the loss, so tell them once.
+  onGiveUp: async (entry) => {
+    if (!sessions.get(entry.peerHex) || !isAllowed(entry.peerHex)) return;
+    await sendText(entry.peerHex, compactionGiveUpText);
+  },
+});
+
 const handleSessionStatement = async (data, peerHex, session, senderAccountId = hexToBytes(peerHex)) => {
   // A session may survive a restart after the operator removes its peer from
   // BOT_ALLOWED_PEERS. Enforce the current policy before decrypting or doing
@@ -3137,7 +3191,22 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     return "handled";
   }
   if (decoded?.kind !== "request") return "handled";
+  return ingestRequest(peerHex, decoded.requestId, decoded.messages ?? [], {
+    groupOnly,
+    senderAccountId,
+    ack: () => sendSessionAck(peerHex, decoded.requestId),
+  });
+};
+
+// One batch of a peer's messages: a request statement's, or the messages a
+// compaction entry expanded to (chat-spec RFC 0002). Both take the same path —
+// same dedup, same journal, same brain — so a compacted message is handled
+// exactly like one that fit in a statement. `ack` is the protocol ACK of the
+// carrying request; an expanded batch passes a no-op (its request was ACKed
+// when the reference was journaled).
+const ingestRequest = async (peerHex, requestId, messages, { groupOnly, senderAccountId, ack }) => {
   const fresh = [];   // messages that run the brain (journaled + owed)
+  const compacted = []; // RFC 0002 references, journaled with this batch, expanded after the ACK
   const declines = []; // call offers to auto-decline after the ACK
   const groupControls = []; // spec 0011 kind-249 controls, handled after the ACK
   const joinPresses = []; // 0011 ruling 6: the owner's Approve / Reject, after the ACK
@@ -3151,9 +3220,9 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   // statement account); the identity session does not, so there a device the
   // same batch accepted with stands in, else the identity account.
   const senderHex = norm(bytesToHex(senderAccountId));
-  const acceptedDevice = (decoded.messages ?? []).find((x) => x.kind === "deviceChatAccepted" && x.statementAccountId)?.statementAccountId;
+  const acceptedDevice = messages.find((x) => x.kind === "deviceChatAccepted" && x.statementAccountId)?.statementAccountId;
   const sendingDevice = senderHex !== norm(peerHex) ? senderHex : acceptedDevice ? norm(bytesToHex(acceptedDevice)) : norm(peerHex);
-  for (let m of decoded.messages ?? []) {
+  for (let m of messages) {
     peerClock.observe(norm(peerHex), m.timestamp);
     // Initiator side of an outgoing greeting: the peer's accept can advertise
     // their device encryption key — fold it into the session (and subscribe to
@@ -3208,6 +3277,27 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
       undecodable += 1;
       continue;
     }
+    // RFC 0002: the real messages wait in one HOP entry. The reference is
+    // journaled with this batch and expanded after the ACK (the phone marks
+    // the compacted messages delivered on that ACK and never resends them).
+    // It is not filtered by groupOnly: the expanded messages are, one by one.
+    if (m.kind === "compactedMessages") {
+      if (!m.messageId) continue;
+      const id = messageDedupId(peerHex, requestId, "compactedMessages", m.messageId);
+      if (seenRequests.has(id) || batchSeen.has(id) || compactionQueue.has(id)) continue;
+      batchSeen.add(id); newlySeen.push(id);
+      compacted.push({
+        key: id,
+        peerHex: norm(peerHex),
+        sender: senderHex,
+        identifierHex: m.identifierHex,
+        ticketHex: Buffer.from(m.claimTicket).toString("hex"),
+        wssUrl: m.wssUrl,
+        messageId: m.messageId,
+        at: Date.now(),
+      });
+      continue;
+    }
     const groupKind = m.kind === "groupInfo" || m.kind === "groupMessage" || m.kind === "groupLeave" || m.kind === "groupControl";
     // 0011 rulings 6 and 7: a group member outside the allowlist may still
     // send the admin commands and press a forwarded join request's buttons.
@@ -3222,7 +3312,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     // own their own stop). Deduped like any message so resends don't re-fire.
     if (agentRuntime && m.kind === "text" && /^\s*\/stop\s*$/i.test(m.text ?? "")) {
       if (!m.messageId) continue;
-      const id = messageDedupId(peerHex, decoded.requestId, "stop", m.messageId);
+      const id = messageDedupId(peerHex, requestId, "stop", m.messageId);
       if (seenRequests.has(id) || batchSeen.has(id)) continue;
       batchSeen.add(id); newlySeen.push(id); stops.push(id);
       continue;
@@ -3260,7 +3350,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
       observeExtension(peerHex, m.kind);
       if (!m.messageId) continue;
       const groupRef = m.groupId ?? Object.values(m.control ?? {})[0]?.groupId;
-      const id = messageDedupId(peerHex, decoded.requestId, `${m.kind}:${groupRef}`, m.messageId);
+      const id = messageDedupId(peerHex, requestId, `${m.kind}:${groupRef}`, m.messageId);
       if (seenRequests.has(id) || batchSeen.has(id)) continue;
       batchSeen.add(id); newlySeen.push(id);
       if (!extensionOn("groups")) {
@@ -3278,7 +3368,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     // bot sent to THIS peer; a foreign or unknown press is logged and dropped.
     if (m.kind === "buttonPress") {
       if (!m.messageId) continue;
-      const id = messageDedupId(peerHex, decoded.requestId, `buttonPress:${m.targetMessageId}:${m.row}:${m.index}`, m.messageId);
+      const id = messageDedupId(peerHex, requestId, `buttonPress:${m.targetMessageId}:${m.row}:${m.index}`, m.messageId);
       if (seenRequests.has(id) || batchSeen.has(id)) continue;
       batchSeen.add(id); newlySeen.push(id);
       const press = { from: peerHex, messageId: m.targetMessageId, row: m.row, index: m.index };
@@ -3316,7 +3406,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     const isBrainKind = (m.kind === "text" || m.kind === "richText" || m.kind === "reply" || m.kind === "edited" || m.kind === "attachment")
       && typeof m.text === "string" && (m.text.length > 0 || attachments.length > 0);
     if (isBrainKind) {
-      const id = messageDedupId(peerHex, decoded.requestId, `${m.kind}:${m.text}`, m.messageId);
+      const id = messageDedupId(peerHex, requestId, `${m.kind}:${m.text}`, m.messageId);
       const alreadySeen = seenRequests.has(id) || batchSeen.has(id);
       if (alreadySeen) continue;
       batchSeen.add(id); newlySeen.push(id);
@@ -3351,7 +3441,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     // journaled (informational — loss on crash is acceptable). Same
     // messageId-first dedup so app resends don't double-fire.
     if (!m.messageId) continue;
-    const id = messageDedupId(peerHex, decoded.requestId, m.kind, m.messageId);
+    const id = messageDedupId(peerHex, requestId, m.kind, m.messageId);
     if (seenRequests.has(id) || batchSeen.has(id)) continue;
     batchSeen.add(id); newlySeen.push(id);
     if (m.kind === "reaction") {
@@ -3411,11 +3501,20 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     for (let i = fresh.length - 1; i >= 0; i -= 1) if (gone.has(fresh[i].msg.messageId)) fresh.splice(i, 1);
     for (const target of deletedNow) scrubDeleted(peerHex, target);
   }
+  // A full compaction queue is backpressure, like a full work pipeline: leave
+  // the batch un-ACKed and let the phone resend it.
+  if (compacted.length && !compactionQueue.canAdd(norm(peerHex), compacted.length)) {
+    log("BOT_COMPACTION_QUEUE_FULL", { from: peerHex, pending: compactionQueue.size });
+    return "deferred";
+  }
   if (fresh.length && !reserveAdmission(peerHex, fresh.length)) return "deferred";
   const addedOwed = [];
-  const dropAdded = () => { for (const id of addedOwed) { removeOwed(id); owedInAdmission.delete(id); } };
+  const dropAdded = () => {
+    for (const id of addedOwed) { removeOwed(id); owedInAdmission.delete(id); }
+    for (const c of compacted) compactionQueue.remove(c.key);
+  };
   for (const f of fresh) {
-    if (!oweReply(f.id, peerHex, f.msg, decoded.requestId)) {
+    if (!oweReply(f.id, peerHex, f.msg, requestId)) {
       dropAdded();
       releaseBridgeReservation(fresh.length);
       return "deferred";
@@ -3423,6 +3522,7 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
     addedOwed.push(f.id);
     owedInAdmission.add(f.id); // this path enqueues it below; the pump must not
   }
+  for (const c of compacted) compactionQueue.add(c);
   for (const id of newlySeen) seenRequests.add(id);
   trimSet(seenRequests, SEEN_CAP);
   if (fresh.length || newlySeen.length || stateChanged) {
@@ -3443,16 +3543,20 @@ const handleSessionStatement = async (data, peerHex, session, senderAccountId = 
   for (const f of fresh) {
     log("BOT_RECEIVED_TEXT", { from: peerHex, chars: f.msg.text.length, ...(f.msg.kind !== "text" ? { kind: f.msg.kind } : {}), ...(f.msg.attachments ? { attachments: f.msg.attachments.length } : {}) });
     owedInAdmission.delete(f.id);
-    enqueueOwed(peerHex, f.id, f.msg, decoded.requestId, { reservedBridge: usesBridgeQueue });
+    enqueueOwed(peerHex, f.id, f.msg, requestId, { reservedBridge: usesBridgeQueue });
   }
   // ACK means "delivered", not "answered" — send it before any brain work so
   // the app stops resending even when the model is slow.
-  try { await sendSessionAck(peerHex, decoded.requestId); }
+  try { await ack(); }
   catch (e) {
     log("BOT_SESSION_ACK_FAILED", { to: peerHex, error: String(e?.message ?? e) });
     return "deferred";
   }
   touchSession(peerHex);
+  if (compacted.length) {
+    log("BOT_COMPACTION_RECEIVED", { from: peerHex, references: compacted.length });
+    compactionQueue.start();
+  }
   if (undecodable > 0) log("BOT_UNDECODABLE_MESSAGES", { from: peerHex, count: undecodable });
   for (const id of stops) {
     const stopped = agentRuntime.stop(peerHex);
@@ -4145,6 +4249,7 @@ const normalizeRestoredState = (raw) => {
     groups: array(raw.groups, 200),
     groups2: array(raw.groups2, 200),
     groupJoins: array(raw.groupJoins, 500),
+    compactions: keysValid ? array(raw.compactions, 64) : [],
   };
 };
 const restored = normalizeRestoredState(rawStoredState);
@@ -4237,6 +4342,10 @@ for (const o of restored?.owed ?? []) {
   } catch (e) { log("BOT_STATE_OWED_SKIPPED", { error: String(e?.message ?? e) }); }
 }
 pumpOwed();
+const restoredCompactions = compactionQueue.restore((restored?.compactions ?? []).map((c) => ({
+  key: c?.k, peerHex: c?.p, sender: c?.s, identifierHex: c?.i, ticketHex: c?.t, wssUrl: c?.u, messageId: c?.m,
+  at: c?.at, attempts: Number.isSafeInteger(c?.n) ? c.n : 0, nextAt: Number.isFinite(c?.nx) ? c.nx : 0,
+})));
 // Signals are handled from here: the first await below (a durable write, slow
 // under load) must not open a window where SIGTERM kills the process without
 // the exit hook that releases the pidfile.
@@ -4252,8 +4361,12 @@ if (restored) log("BOT_STATE_RESTORED", {
   peers: restoredPeers,
   seen: restored.seen?.length ?? 0,
   owed: restoredOwed,
+  ...(restoredCompactions ? { compactions: restoredCompactions } : {}),
   ...(restoredUnauthorized.size ? { unauthorized: restoredUnauthorized.size } : {}),
 });
+// RFC 0002: references ACKed before the restart resume their expansion now
+// (each keeps its retry schedule and its 24 h window).
+if (restoredCompactions) compactionQueue.start();
 
 // ---------- subscription ingress (push) ----------
 // Statements arrive by subscription; the poll loop drops to a slow

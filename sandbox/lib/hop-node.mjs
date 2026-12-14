@@ -94,6 +94,24 @@ const concat = (...parts) => {
   for (const part of parts) { out.set(part, offset); offset += part.length; }
   return out;
 };
+// The Bulletin CIDv1 of a HOP entry: raw codec, blake2b-256 multihash,
+// base32 lower (Android Cids.hopBitswapCid; bot-core attachment-crypto cidOf).
+const CID_PREFIX = Uint8Array.of(0x01, 0x55, 0xa0, 0xe4, 0x02, 0x20);
+const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
+const cidOf = (hash) => {
+  let bits = 0, value = 0, out = "b";
+  for (const byte of [...CID_PREFIX, ...hash]) {
+    value = ((value << 8) | byte) & 0xffff;
+    bits += 8;
+    while (bits >= 5) { out += BASE32[(value >>> (bits - 5)) & 31]; bits -= 5; }
+  }
+  if (bits > 0) out += BASE32[(value << (5 - bits)) & 31];
+  return out;
+};
+// bitswap_v1_get errors (Android HopService): not found, invalid CID.
+const BITSWAP_NOT_FOUND = -32810;
+const BITSWAP_INVALID_CID = -32602;
+
 const encodeUploadedFile = (totalSize, chunkHashes) => {
   const parts = [u64le(totalSize), compactLen(chunkHashes.length)];
   for (const h of chunkHashes) parts.push(compactLen(h.length), h);
@@ -138,6 +156,7 @@ export const startHopNode = async ({
   const submissions = [];
   const rpcCalls = [];
   const faultList = []; // { id, kind, method, hash, count, hits, ms, bytes }
+  const promoted = new Map(); // CID -> blob, served by bitswap_v1_get
   const watchers = new Set();
   let nextFault = 1;
   let poolBytes = 0;
@@ -319,6 +338,15 @@ export const startHopNode = async ({
             return reply({ result: null });
           }
           if (method === "poolStatus") return reply({ result: poolStatus() });
+          if (method === "bitswap_v1_get") {
+            // The Bulletin side of a HOP node: only promoted entries, by CID,
+            // whether or not the pool still holds them.
+            const cid = Array.isArray(req.params) ? req.params[0] : null;
+            if (typeof cid !== "string" || !cid.startsWith("b")) return reply({ error: { code: BITSWAP_INVALID_CID, message: "invalid CID" } });
+            const blob = promoted.get(cid);
+            if (!blob) return reply({ error: { code: BITSWAP_NOT_FOUND, message: "block not found" } });
+            return reply({ result: toHex(blob) });
+          }
           throw new Error(`unknown method ${req.method}`);
         } catch (e) {
           return fail(e);
@@ -335,6 +363,31 @@ export const startHopNode = async ({
   // 2 MB chunks with the ticket's key, store each under blake2b(encrypted),
   // then the UploadedFile metadata whose hash becomes the identifier. The
   // tamper options build the hostile cases bot-core's client must reject.
+  // ── Test fixture: a compaction entry (chat-spec RFC 0002, open PR #4) ─────
+  // What a phone uploads when a request would outgrow the statement limit:
+  // the versioned inline root (00 00 ++ Vec<u8>) around the batch bytes,
+  // encrypted with the ticket's key, stored under blake2b(encrypted).
+  // `chunked: true` stores a chunked root instead, which a receiver must
+  // refuse (Android CompactionBatchStore: a chunked batch is terminal).
+  const putCompaction = (batch, { chunked = false } = {}) => {
+    const claimTicket = new Uint8Array(crypto.randomBytes(32));
+    const encryptionKey = blake2b32(textEncoder.encode("encryption"), claimTicket);
+    const recipient = toHex(getPublicKey(secretFromSeed(blake2b32(textEncoder.encode("signer"), claimTicket))));
+    let root;
+    if (chunked) {
+      const blob = chacha20Poly1305Encrypt(encryptionKey, batch);
+      const hash = blake2b32(blob);
+      store(hash, blob, [recipient], null);
+      root = concat(Uint8Array.of(0, 1), encodeUploadedFile(batch.length, [hash]));
+    } else {
+      root = concat(Uint8Array.of(0, 0), compactLen(batch.length), batch);
+    }
+    const blob = chacha20Poly1305Encrypt(encryptionKey, root);
+    const identifier = blake2b32(blob);
+    store(identifier, blob, [recipient], null);
+    return { identifier, claimTicket, wssUrl: url };
+  };
+
   const putFile = (bytes, {
     chunkSize = 2_000_000,
     tamperChunk = false,
@@ -382,6 +435,19 @@ export const startHopNode = async ({
     limits: { maxEntryBytes, maxPoolBytes, maxFrameBytes, maxClockSkewMs },
     allowances,
     putFile,
+    putCompaction,
+    /** Promote an entry to Bulletin: bitswap_v1_get serves it by CID from now on, even after the pool drops it. */
+    promote: (hash) => {
+      const entry = entries.get(normHex(hash));
+      if (!entry?.blob) throw new Error("promote: no such entry in the pool");
+      promoted.set(cidOf(fromHex(entry.hash)), entry.blob);
+    },
+    /** Serve `blob` on this node's Bulletin view, as if another node promoted it. */
+    promoteBlob: (blob) => { promoted.set(cidOf(blake2b32(blob)), Uint8Array.from(blob)); },
+    /** A copy of an entry's stored bytes, for cross-node fixtures (promoteBlob). */
+    blobOf: (hash) => { const blob = entries.get(normHex(hash))?.blob; return blob ? Uint8Array.from(blob) : null; },
+    /** Drop an entry from the pool without an ack, as retention expiry does. */
+    expire: (hash) => { const entry = entries.get(normHex(hash)); if (entry) remove(entry, "expired"); },
     acked,
     submissions,
     rpcCalls,

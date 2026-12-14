@@ -171,6 +171,7 @@ with each inbound kind:
 | deleted (21) | RFC-0003 tombstone, see [Message deletion](#message-deletion-rfc-0003) — never answered |
 | buttons (242) | answered like text: the brain gets the text and the labels as a numbered list, see [Buttons](#buttons-spec-0006) |
 | buttonPress (243) | a brain turn with `[button] <label>`, only for a buttons message this bot sent to that peer |
+| compactedMessages (19) | chat-spec RFC 0002 (open PR #4): a reference to one HOP entry that holds messages too big for one statement. Journaled with its batch, ACKed, then expanded in the background (`hop_claim`, then `bitswap_v1_get` on the sender node and the profile's HOP nodes). Each expanded message takes the normal path (dedup, journal, brain). Retry: 10 s doubling, at most 1 h apart, for 24 h; then the peer is told to send again (`BOT_COMPACTION_UNAVAILABLE`). The pending references persist across restarts |
 | anything else | logged (`BOT_UNSUPPORTED_CONTENT` / `BOT_UNDECODABLE_MESSAGE`) and skipped |
 
 Outbound, the bot can send plain text, replies (quotes), edits of its own
