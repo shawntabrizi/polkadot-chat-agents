@@ -204,7 +204,9 @@ export async function registerPersona(record, {
   } else if (reg.status === "minted" || reg.needsReregistration) {
     onProgress(`claiming ${record.usernameBase} for ${record.name}…`);
     const identityToken = await identityTokenFor(record, { backendUrl, identityAuth, env, save, fetchImpl });
-    const result = await registerIdentity({ mnemonic: record.mnemonic, username: record.usernameBase, digits: null, backendUrl, bandersnatchBin, identityToken, fetchImpl });
+    // The claim is signed the way the network's People chain checks signatures.
+    const signingContext = typeof directory.signingContext === "function" ? await directory.signingContext() : null;
+    const result = await registerIdentity({ mnemonic: record.mnemonic, username: record.usernameBase, digits: null, backendUrl, signingContext, bandersnatchBin, identityToken, fetchImpl });
     record.username = result.username;
     record.registration = { status: "claimed", genesis, claimedAt: new Date().toISOString(), attestedAt: null, needsReregistration: false, reason: null };
     delete record.identityRegistrationSession;

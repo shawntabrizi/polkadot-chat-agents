@@ -77,6 +77,18 @@ export function createChainDirectory({ client, backendUrl, fetchImpl = fetch, ti
       remember(entry);
       return entry;
     },
+    /**
+     * The 32 bytes the People runtime prefixes to every signature it checks
+     * (`PeopleLite.SigningContext`), or null where the runtime has none.
+     * bot-core's registration signs the claim in this context; without it
+     * the backend refuses the claim ("candidateSignature: Invalid signature").
+     */
+    async signingContext() {
+      let value;
+      try { value = await chain(Promise.resolve().then(() => api.constants.PeopleLite.SigningContext()), "PeopleLite.SigningContext"); } catch { return null; }
+      const bytes = value instanceof Uint8Array ? value : typeof value?.asBytes === "function" ? value.asBytes() : typeof value === "string" ? hexToBytes(normHex(value)) : null;
+      return bytes?.length === 32 ? bytes : null;
+    },
     /** bot-core's read contract (register.mjs waits on this). */
     async identifierKeyFor(accountHex) {
       return (await readConsumer(accountHex))?.identifierKey ?? null;

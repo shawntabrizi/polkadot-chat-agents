@@ -15,11 +15,12 @@ const address = (bytes) => ss58.dec(bytes);
 const text = (s) => new TextEncoder().encode(s);
 
 /** A papi client whose unsafe api answers from two maps, recording every query. */
-function fakeClient({ consumers = new Map(), owners = new Map() } = {}) {
+function fakeClient({ consumers = new Map(), owners = new Map(), signingContext = undefined } = {}) {
   const queries = [];
   return {
     queries,
     getUnsafeApi: () => ({
+      constants: signingContext === undefined ? {} : { PeopleLite: { SigningContext: async () => signingContext } },
       query: {
         Resources: {
           Consumers: { getValue: async (addr) => { queries.push(["Consumers", addr]); return consumers.get(addr); } },
@@ -94,4 +95,11 @@ test("remember keeps the public half of a persona or an attached bot for the lab
   directory.remember({ account: hex(acct(1)), username: "sandboxalice.03" });
   assert.deepEqual(directory.list(), [{ account: hex(acct(1)), username: "sandboxalice.03", identifierKey: hex(wrapIdentifierKey(acct(2))), credibility: null, bulletinAccount: hex(acct(3)), allowance: true, hopAllowance: true }]);
   assert.throws(() => createChainDirectory({ client: {}, backendUrl: "x" }), /needs a papi client/);
+});
+
+test("signingContext reads PeopleLite.SigningContext, or null where the runtime has none", async () => {
+  const context = new Uint8Array(32).fill(7);
+  assert.deepEqual(await createChainDirectory({ client: fakeClient({ signingContext: context }), backendUrl: "x" }).signingContext(), context);
+  assert.deepEqual(await createChainDirectory({ client: fakeClient({ signingContext: hex(context) }), backendUrl: "x" }).signingContext(), context);
+  assert.equal(await createChainDirectory({ client: fakeClient(), backendUrl: "x" }).signingContext(), null);
 });
