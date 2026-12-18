@@ -9,6 +9,7 @@ every command, including `project`, `model`, and `storage`.
 |---|---|
 | `pca create <name>` | Generate an identity, register a username, and save the bot. |
 | `pca register <name> [--again]` | Finish or retry registration for an existing bot. `--again` re-registers a bot the chain forgot (a testnet reset): it claims the same username again and reports what the identity backend did; `--new-number` or `--digits NN` when the backend refuses the old number. |
+| `pca register <name> --paid [--username base.NN] [--yes]` | Register without the identity backend: the bot's account pays the People chain's registration fee (`PeopleLite.register_with_fee`). See [Paid registration](#paid-registration). |
 | `pca run <name>` | Start the bot locally in the foreground. |
 | `pca deploy <name> --host <ssh>` | Ship it to a Docker + SSH server and run it. |
 | `pca logs <name> [-f] [--tail N]` | Tail a bot's logs: the local `~/.pca/bots/<name>/bot.log` that `pca run` keeps (rotated at 20 MB), or the deployed container's when the bot has a saved host. |
@@ -87,6 +88,36 @@ automation. `PCA_IDENTITY_VOUCHER` remains an optional single-use fallback if
 the operator enables hard platform-attestation enforcement; it is not needed
 for the current Devnet. Paseo remains available with `--network paseo`. See
 [Use Products Devnet](/guide/devnet) for protocol and local testing details.
+
+## Paid registration
+
+`pca register <name> --paid` registers a bot with no identity backend and no
+attester. The bot's own account calls `PeopleLite.register_with_fee` on the
+People chain. In one block the bot becomes a lite person, publishes its chat
+key, and gets the lite statement allowance.
+
+```bash
+pca create mycoolbot --network paseo --no-register
+# send the fee plus about 1.1 PAS to the bot's address on Paseo Next People
+pca register mycoolbot --paid
+```
+
+- **Fee.** The runtime sets it (75 PAS on Paseo Next, 75 DOT on Polkadot,
+  checked 2026-12-18). It goes to the lite people pot and is not refunded.
+  `pca` reads the fee, the balance and the limits first, and stops before it
+  pays if the chain would refuse.
+- **Mainnet.** On `--network polkadot`, and on any runtime that does not report
+  its fee, `pca` also needs `--yes`.
+- **Limits.** Above a threshold of lite people, the network accepts only a few
+  paid registrations per period (10 per day on both networks). `pca` shows how
+  many are left.
+- **Username.** The current runtimes claim a People-chain username `base.NN`
+  in the same call (`--username`, or a free number is picked). A later runtime
+  drops this field; `pca` reads the call's shape from the chain.
+- **No DotNS name.** The DotNS gateway reserves names for attested
+  registrations only. The app's search does not list a paid bot. People reach
+  it by its link (`pca info <name>`), and `pca status` shows
+  "live by link only".
 
 Direct Claude, Codex, OpenCode, and Kimi runs and deployments start with no tools:
 empty capabilities and workspace scope. The same portable policy is available

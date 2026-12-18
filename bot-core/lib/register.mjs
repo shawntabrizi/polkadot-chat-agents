@@ -93,7 +93,7 @@ async function runLitePersonWasm(entropyHex, messageHex) {
   }
 }
 
-async function runLitePerson(bin, entropyHex, messageHex) {
+export async function runLitePerson(bin, entropyHex, messageHex) {
   if (!bin) return runLitePersonWasm(entropyHex, messageHex);
   const r = spawnSync(bin, ["lite-person", entropyHex, messageHex], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`identity proof helper failed: ${r.stderr || r.stdout || r.error?.message}`);

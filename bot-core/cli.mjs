@@ -55,12 +55,14 @@ import {
 } from "./lib/tool-policy.mjs";
 import {
   acquireIdentitySession,
+  deriveIdentityKeys,
   searchUsernames,
   registerIdentity,
   reregisterIdentity,
   waitForAttestation,
   withTimeout,
 } from "./lib/register.mjs";
+import { buildPaidRegistration, encodeRegisterWithFeeCall, parsePaidUsername, readPaidRegistrationTerms, submitPaidRegistration } from "./lib/paid-registration.mjs";
 import {
   TestnetAllowanceFinalizationUnknownError,
   ensureTestnetFileAllowance,
@@ -264,7 +266,7 @@ const fail = (s) => { console.error(`${c("✗", "31")} ${s}`); process.exit(1); 
 
 // Flags that are always boolean — they must never consume the following token,
 // or `pca create --public mybot` would swallow the bot name into --public.
-const BOOLEAN_FLAGS = new Set(["public", "dry-run", "no-register", "again", "new-number", "follow", "greet", "yes", "help", "version", "media-analyzer", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces"]);
+const BOOLEAN_FLAGS = new Set(["public", "dry-run", "no-register", "again", "new-number", "paid", "follow", "greet", "yes", "help", "version", "media-analyzer", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces"]);
 const SHORT_FLAGS = { "-f": "follow", "-h": "help", "-V": "version" };
 function parseFlags(argv) {
   const flags = {};
@@ -1190,7 +1192,7 @@ async function cmdCreate(name, flags) {
   } else {
     console.log("Message your bot in the Polkadot app:");
     console.log(`  ${c(deeplink(accountIdHex), "36")}`);
-    if (config.username) note(`or search: ${config.username}`);
+    if (config.username && config.registration?.method !== "fee") note(`or search: ${config.username}`);
   }
   console.log();
   note(`Start it:  pca run ${name}`);
@@ -1270,6 +1272,109 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
     step(`Username ${config.username} already claimed; waiting for the network to confirm…`);
   }
   return waitForConfirmation(name, config, wait, { queue });
+}
+
+// `pca register <bot> --paid`: PeopleLite.register_with_fee from the bot's own
+// account (lib/paid-registration.mjs). It spends the runtime's registration
+// fee, which is not refunded, so it runs only when asked for; on Polkadot, and
+// wherever the runtime does not report the fee, also only with --yes. It reads
+// the terms first and stops before paying when the chain would refuse.
+const formatPlanck = (planck, decimals, symbol) => {
+  const d = 10n ** BigInt(decimals);
+  const whole = planck / d;
+  const frac = (planck % d).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return `${whole}${frac ? `.${frac}` : ""} ${symbol}`;
+};
+async function runPaidRegistration(name, config, { secret, flags }) {
+  if (config.networkProfile === SANDBOX.id) { warn("The sandbox registers for free:  pca register " + name); return "failed"; }
+  if (!secret?.mnemonic) { warn(`No mnemonic stored for "${name}" (imported bot?), so it can't be registered here.`); return "failed"; }
+  if (config.registered) { ok(`"${name}" is already registered${config.username ? ` as ${config.username}` : ""}.`); return "registered"; }
+  if (BANDERSNATCH_BIN && !fs.existsSync(BANDERSNATCH_BIN)) fail(`PCA_BANDERSNATCH_CLI points at ${BANDERSNATCH_BIN}, which doesn't exist.`);
+  const mainnet = config.networkProfile === "polkadot";
+  const endpoints = peopleEndpointsFor(config.endpoint, config.networkProfile);
+  const client = createChainClient(endpoints, { onMetadataMiss: () => note("Downloading the network's metadata (one time after a network update, up to a minute)…") });
+  try {
+    await awaitRuntime(client);
+    const api = client.getUnsafeApi();
+    const spec = await client.getChainSpecData().catch(() => null);
+    const decimals = Number(spec?.properties?.tokenDecimals ?? 10);
+    const symbol = String(spec?.properties?.tokenSymbol ?? "units");
+    const money = (v) => formatPlanck(v, decimals, symbol);
+
+    // The username: base.NN; a base without digits gets a free number.
+    let username = null;
+    const shapeProbe = await readPaidRegistrationTerms(api, config.account);
+    if (shapeProbe.withUsername) {
+      const want = String(flags.username ?? config.username ?? name).replace(/^@/, "");
+      if (/\.\d{2,}$/.test(want)) username = parsePaidUsername(want).username;
+      else {
+        const base = parsePaidUsername(`${want}.00`).base;
+        for (let i = 0; i < 30 && !username; i += 1) {
+          const candidate = `${base}.${String(10 + Math.floor(Math.random() * 90))}`;
+          const owner = await api.query.Resources.UsernameOwnerOf.getValue(new TextEncoder().encode(candidate), { at: "best" }).catch(() => null);
+          if (owner == null) username = candidate;
+        }
+        if (!username) { warn(`No free number found for ${base}; pick one:  pca register ${name} --paid --username ${base}.NN`); return "failed"; }
+      }
+    }
+    const terms = await readPaidRegistrationTerms(api, config.account, { username });
+
+    step(`Paid registration on ${config.networkProfile}: PeopleLite.register_with_fee`);
+    note(`Account: ${config.address ?? config.account}`);
+    note(`Fee: ${terms.fee == null ? "not reported by this runtime (Polkadot's default is 75 DOT)" : money(terms.fee)}, paid to the lite people pot, not refunded.`);
+    if (username) note(`Username: ${username} (on the People chain)`);
+    else note("This runtime's paid registration takes no username.");
+    note("No dotNS name: the gateway reserves those for attested registrations only, so the app's search will not list the bot.");
+    if (terms.throttle?.throttled) note(`Network-wide limit: ${terms.throttle.left} paid registration(s) left in this period (resets in ${Math.ceil(terms.throttle.resetsInSecs / 3600)} h).`);
+
+    if (terms.alreadyLite) { warn("This account is already a lite person; nothing to pay for."); return "failed"; }
+    if (!terms.collectionCreated) { warn("This network has not created its lite people collection yet: the chain refuses every lite registration."); return "failed"; }
+    if (terms.maxLitePeople != null && terms.litePeople >= terms.maxLitePeople) { warn(`The network is at its cap of ${terms.maxLitePeople} lite people.`); return "failed"; }
+    if (terms.throttle?.throttled && terms.throttle.left === 0) { warn(`No paid registrations left in this period. Retry in about ${Math.ceil(terms.throttle.resetsInSecs / 3600)} h.`); return "failed"; }
+    if (username && terms.usernameOwner) { warn(`${username} is taken on the People chain. Pick another:  pca register ${name} --paid --username ${username.split(".")[0]}.NN`); return "failed"; }
+    const margin = 10n ** BigInt(decimals); // one whole token for the transaction fee
+    if (terms.fee != null) {
+      const need = terms.fee + terms.existentialDeposit + margin;
+      if (terms.free < need) {
+        warn(`The account holds ${money(terms.free)}; it needs about ${money(need)} (fee + existential deposit + transaction fee).`);
+        note(`Send ${symbol} to ${config.address ?? config.account} on the ${config.networkProfile} People chain, then run this again.`);
+        return "failed";
+      }
+    }
+    if ((mainnet || terms.fee == null) && flags.yes !== true) {
+      warn(`This spends real ${symbol}${terms.fee == null ? " (amount not reported by the runtime)" : ` (${money(terms.fee)})`}. To go ahead:  pca register ${name} --paid${flags.username ? ` --username ${flags.username}` : ""} --yes`);
+      return "failed";
+    }
+
+    const signingContext = await withDirectory(config, (directory) => directory.signingContext());
+    step("Building the lite person proof…");
+    const registration = await buildPaidRegistration({ mnemonic: secret.mnemonic, username: terms.withUsername ? username : null, signingContext, bandersnatchBin: BANDERSNATCH_BIN });
+    if (registration.account.toLowerCase() !== String(config.account).toLowerCase()) fail("The stored mnemonic does not match this bot's account.");
+    const call = encodeRegisterWithFeeCall({ palletIndex: terms.palletIndex, callIndex: terms.callIndex, registration, withUsername: terms.withUsername });
+    const { accountId, sign } = deriveIdentityKeys(secret.mnemonic);
+    step("Submitting (waits for the best block, up to 60 s)…");
+    const included = await submitPaidRegistration(api, call, { publicKey: accountId, sign });
+    ok(`Registered with a fee: block ${included.block?.number ?? "?"}, tx ${included.txHash}`);
+    if (username) config.username = username;
+    config.registration = { method: "fee", at: new Date().toISOString(), txHash: included.txHash };
+    saveConfig(name, config);
+  } catch (e) {
+    warn(`Paid registration didn't complete: ${e instanceof Error ? e.message : String(e)}`);
+    note(`Nothing was paid unless the chain reported the call in a block. Check:  pca status ${name}`);
+    return "failed";
+  } finally {
+    client.destroy?.();
+  }
+  // The call registers the chat key in the same block; confirm it is
+  // readable. No dotNS wait: a paid registration never gets a name there.
+  step("Checking the network holds the bot's chat key…");
+  let identifierKey = null;
+  try { identifierKey = await withDirectory(config, (directory) => directory.identifierKeyFor(config.account)); } catch (e) { warn(`Couldn't reach the network: ${e instanceof Error ? e.message : String(e)}`); }
+  if (identifierKey == null) { warn(`The chain does not show the chat key yet. Check:  pca status ${name}`); return "pending"; }
+  config.registered = true;
+  saveConfig(name, config);
+  ok("Confirmed — your bot is live. People reach it by its link (pca info), not by app search.");
+  return "registered";
 }
 
 // A claim the backend could not take. PAYMENT_REQUIRED is final: the
@@ -1436,8 +1541,15 @@ async function runReregistration(name, config, { secret, digits, newNumber, wait
 }
 
 async function cmdRegister(name, flags) {
-  if (!name) fail("Usage: pca register <botname> [--again]");
+  if (!name) fail("Usage: pca register <botname> [--again | --paid]");
   const cfg = readConfig(name);
+  if (flags.paid === true) {
+    if (flags.again === true) fail("Use either --again or --paid.");
+    const secret = fs.existsSync(secretPath(name)) ? JSON.parse(fs.readFileSync(secretPath(name), "utf8")) : null;
+    const reg = await runPaidRegistration(name, cfg, { secret, flags });
+    if (reg === "failed") process.exitCode = 1;
+    return;
+  }
   if (flags.again === true) {
     if (flags.username != null) fail("--again keeps the bot's username; to claim a different number pass --digits <NN> or --new-number.");
     if (flags.digits != null && flags["new-number"] === true) fail("Use either --digits <NN> or --new-number.");
@@ -1646,7 +1758,12 @@ async function chainRegistration(name, cfg) {
     found = await withDirectory(cfg, (directory) => registrationOnChain(directory, { account: cfg.account, username: cfg.username }));
   } catch { return { state: "unreachable", username: cfg.username }; }
   if (!found.onChain) return { state: cfg.registered ? "gone" : "pending", username: cfg.username };
-  if (found.findable === false) return { state: "hidden", username: cfg.username };
+  if (found.findable === false) {
+    // A paid registration never gets a dotNS name: reachable by link only.
+    if (cfg.registration?.method !== "fee") return { state: "hidden", username: cfg.username };
+    if (!cfg.registered) { cfg.registered = true; saveConfig(name, cfg); }
+    return { state: "linkOnly", username: found.username ?? cfg.username };
+  }
   if (!cfg.registered) { cfg.registered = true; saveConfig(name, cfg); }
   return { state: "live", username: found.username ?? cfg.username, renamed: found.renamed };
 }
@@ -1654,6 +1771,7 @@ async function chainRegistration(name, cfg) {
 const chainStatusLine = (name, chain) => (
   chain.state === "live" ? c("live — people can message it", "32")
   : chain.state === "gone" ? c(`gone from the chain — the network forgot this registration (a migration or reset). Re-register:  pca register ${name} --again`, "31")
+  : chain.state === "linkOnly" ? c(`live by link only — a paid registration has no DotNS name, so the app's search won't list it. Share its link:  pca info ${name}`, "32")
   : chain.state === "hidden" ? c(`on the People chain, but the Polkadot app can't find it: DotNS has no name for it. Fix:  pca register ${name} --again`, "31")
   : chain.state === "unreachable" ? c("can't reach the network right now (try again)", "31")
   : chain.state === "unregistered" ? c(`not registered — run: pca register ${name}`, "33")
@@ -1696,7 +1814,7 @@ async function cmdInfo(name) {
     printT3amsReachLine({ ...cfg, registered: messageable });
   } else {
     console.log("  Message this bot in the Polkadot app:");
-    printReachLine(cfg.account, cfg.username);
+    printReachLine(cfg.account, cfg.registration?.method === "fee" ? null : cfg.username);
   }
 }
 
@@ -2196,7 +2314,7 @@ async function cmdDeploy(name, flags) {
       printT3amsReachLine(cfg);
     } else {
       console.log("Message it in the Polkadot app:");
-      printReachLine(cfg.account, cfg.username);
+      printReachLine(cfg.account, cfg.registration?.method === "fee" ? null : cfg.username);
     }
     console.log();
     note(`Logs:  ssh ${host} 'docker logs -f ${cn}'`);
@@ -2417,7 +2535,7 @@ docker compose -p ${cn} run --rm openclaw sh -lc ${shellQuote(`openclaw plugins 
       printT3amsReachLine(cfg);
     } else {
       console.log("Message it in the Polkadot app:");
-      printReachLine(cfg.account, cfg.username);
+      printReachLine(cfg.account, cfg.registration?.method === "fee" ? null : cfg.username);
     }
     afterUp(credsSeeded);
     console.log();
@@ -2895,6 +3013,7 @@ function usage() {
 
   pca create <botname> [--brain echo|claude|codex|opencode|kimi|bridge] [--transport polkadot-app|t3ams] [--owner <your username or address>] [--public] [--network devnet] [--username name]
   pca register <name> [--again]        finish/retry registration; --again re-registers a bot the chain forgot
+  pca register <name> --paid [--yes]   register by paying the People chain's fee (no backend, no dotNS name)
                                        (a reset or a migration; the old number is tried first, then a new one)
   pca run <name> [--model <m>] [--allowed-tools <read,write,bash,web,subagents|all>] [--tool-scope workspace|container] [--greet]
                                        start the bot locally (foreground)
@@ -2979,7 +3098,7 @@ Bots live in ${BOTS_DIR} (override with PCA_BOTS_DIR).`);
 // ignoring it means the user believes a setting took effect when it didn't.
 const COMMAND_FLAGS = {
   create: ["brain", "transport", "owner", "allow", "t3ams-peer-key", "t3ams-namespace", "t3ams-display-name", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces", "public", "network", "sandbox-url", "endpoint", "backend", "username", "digits", "model", "port", "wait", "no-register"],
-  register: ["username", "digits", "wait", "again", "new-number"],
+  register: ["username", "digits", "wait", "again", "new-number", "paid", "yes"],
   run: ["model", "allowed-tools", "tool-scope", "greet"],
   deploy: ["host", "harness", "anthropic-key", "openai-key", "openrouter-key", "gemini-key", "groq-key", "kimi-key", "allowed-tools", "tool-scope", "media-analyzer", "model", "dry-run", "remote-dir", "greet"],
   logs: ["host", "follow", "f", "tail"],
