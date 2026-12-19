@@ -51,12 +51,55 @@
         }
       );
 
-      apps = forAllSystems (system: {
-        default = {
-          type = "app";
-          program = "${self.packages.${system}.pca}/bin/pca";
-        };
-      });
+      apps = forAllSystems (
+        system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          updateNpmDeps = pkgs.writeShellApplication {
+            name = "update-npm-deps";
+            runtimeInputs = with pkgs; [
+              coreutils
+              git
+              gnused
+              prefetch-npm-deps
+            ];
+            text = ''
+              root=$(git rev-parse --show-toplevel)
+              flake="$root/flake.nix"
+              hash=$(prefetch-npm-deps "$root/bot-core/package-lock.json")
+
+              if [[ ! "$hash" =~ ^sha256-[A-Za-z0-9+/]+={0,2}$ ]]; then
+                echo "Could not determine the npm dependency hash" >&2
+                exit 1
+              fi
+
+              current=$(sed -n 's/^[[:space:]]*npmDepsHash = "\([^"]*\)";/\1/p' "$flake")
+              if [[ -z "$current" ]]; then
+                echo "Could not find npmDepsHash in $flake" >&2
+                exit 1
+              fi
+
+              if [[ "$current" == "$hash" ]]; then
+                echo "npmDepsHash is up to date"
+                exit 0
+              fi
+
+              sed -i "s|npmDepsHash = \"[^\"]*\";|npmDepsHash = \"$hash\";|" "$flake"
+              echo "Updated npmDepsHash to $hash"
+            '';
+          };
+        in
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.pca}/bin/pca";
+          };
+          update-npm-deps = {
+            type = "app";
+            program = "${updateNpmDeps}/bin/update-npm-deps";
+          };
+        }
+      );
 
       devShells = forAllSystems (
         system:

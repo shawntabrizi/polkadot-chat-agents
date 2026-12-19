@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+before=$(git hash-object flake.nix)
+nix run .#update-npm-deps
+after=$(git hash-object flake.nix)
+
+if [[ "$before" != "$after" ]]; then
+  echo "update-npm-deps changed flake.nix; review and commit it, then push again." >&2
+  exit 1
+fi

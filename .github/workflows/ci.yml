@@ -9,6 +9,21 @@ permissions:
   contents: read
 
 jobs:
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Check npm dependency hash
+        run: |
+          nix run .#update-npm-deps
+          git diff --exit-code flake.nix
+      - name: Check flake
+        run: nix flake check
+
   bot-core:
     runs-on: ubuntu-latest
     defaults:
