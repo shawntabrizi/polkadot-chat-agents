@@ -266,7 +266,7 @@ const fail = (s) => { console.error(`${c("✗", "31")} ${s}`); process.exit(1); 
 
 // Flags that are always boolean — they must never consume the following token,
 // or `pca create --public mybot` would swallow the bot name into --public.
-const BOOLEAN_FLAGS = new Set(["public", "dry-run", "no-register", "again", "new-number", "paid", "follow", "greet", "yes", "help", "version", "media-analyzer", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces"]);
+const BOOLEAN_FLAGS = new Set(["public", "dry-run", "no-register", "again", "new-number", "paid", "follow", "greet-owner", "yes", "help", "version", "media-analyzer", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces"]);
 const SHORT_FLAGS = { "-f": "follow", "-h": "help", "-V": "version" };
 function parseFlags(argv) {
   const flags = {};
@@ -1274,6 +1274,27 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
   return waitForConfirmation(name, config, wait, { queue });
 }
 
+// `--greet <username|address>[,…]`: the bot opens a chat with these people
+// on start, once ever per person, without changing who may message it. Names
+// resolve like --owner (DotNS, then the People chain). On an allowlisted bot a
+// target must be on the allowlist, or the bot would ignore their replies.
+// Sets flags.greetToHex (comma-separated account hexes) for the env builders.
+async function resolveGreetTo(name, flags) {
+  if (flags.greet == null) return;
+  if (flags.greet === true || String(flags.greet).trim() === "") fail("--greet needs a username or address, e.g. --greet myname.42. To greet the bot's allowlisted owners, use --greet-owner.");
+  if (!name) return;
+  const cfg = readConfig(name);
+  const hexes = [];
+  for (const input of String(flags.greet).split(",").map((s) => s.trim()).filter(Boolean)) {
+    const hex = await resolvePeer(input, { endpoint: cfg.endpoint, networkProfile: cfg.networkProfile });
+    if (cfg.allow.length > 0 && !cfg.allow.includes(hex)) {
+      fail(`"${input}" isn't on ${name}'s allowlist, so the bot would ignore their replies. Add them as an owner, or greet an allowlisted owner.`);
+    }
+    if (!hexes.includes(hex)) hexes.push(hex);
+  }
+  flags.greetToHex = hexes.join(",");
+}
+
 // `pca register <bot> --paid`: PeopleLite.register_with_fee from the bot's own
 // account (lib/paid-registration.mjs). It spends the runtime's registration
 // fee, which is not refunded, so it runs only when asked for; on Polkadot also
@@ -1987,9 +2008,13 @@ function cmdRun(name, flags = {}) {
     env.BOT_AI_PROJECTS = JSON.stringify(cfg.projects);
     note(`Projects: ${Object.keys(cfg.projects).join(", ")} (switch in chat with /project <name>)`);
   }
-  if (flags.greet === true) {
+  if (flags["greet-owner"] === true) {
     env.BOT_GREET = "1";
     note("Greet mode: the bot will message its owner(s) first — watch your phone.");
+  }
+  if (flags.greetToHex) {
+    env.BOT_GREET_TO = flags.greetToHex;
+    note(`Greeting ${flags.greet} on start (once ever per person) — watch that phone.`);
   }
   // Everything the bot prints also lands in <botdir>/bot.log, so a problem
   // seen on the phone can be traced after the terminal scrolled away or
@@ -2177,7 +2202,8 @@ async function cmdDeploy(name, flags) {
       envLines.push(envLine(key, value));
     }
   }
-  if (flags.greet === true) envLines.push("BOT_GREET=1");
+  if (flags["greet-owner"] === true) envLines.push("BOT_GREET=1");
+  if (flags.greetToHex) envLines.push(envLine("BOT_GREET_TO", flags.greetToHex));
   if (spec.pkg) {
     envLines.push(
       "BOT_AI_AGENT_UID=1000",
@@ -2402,7 +2428,8 @@ async function deployHarnessStack(name, cfg, secret, flags, host, harness) {
     // The harness container reaches the bridge over the compose network, so the
     // bridge must bind beyond loopback here (no ports are published to the host).
     `BOT_BRIDGE_HOST=0.0.0.0`,
-    ...(flags.greet === true ? ["BOT_GREET=1"] : []),
+    ...(flags["greet-owner"] === true ? ["BOT_GREET=1"] : []),
+    ...(flags.greetToHex ? [envLine("BOT_GREET_TO", flags.greetToHex)] : []),
   ].join("\n");
   // State mounts at top-level /state, NOT nested under the read-only ./app:ro
   // mount — Docker cannot create a mountpoint inside a read-only bind.
@@ -3030,7 +3057,7 @@ function usage() {
   pca register <name> [--again]        finish/retry registration; --again re-registers a bot the chain forgot
   pca register <name> --paid [--yes]   register by paying the People chain's fee (no backend, no dotNS name)
                                        (a reset or a migration; the old number is tried first, then a new one)
-  pca run <name> [--model <m>] [--allowed-tools <read,write,bash,web,subagents|all>] [--tool-scope workspace|container] [--greet]
+  pca run <name> [--model <m>] [--allowed-tools <read,write,bash,web,subagents|all>] [--tool-scope workspace|container] [--greet-owner] [--greet <who>]
                                        start the bot locally (foreground)
   pca deploy <name> --host <ssh>       ship it to a server and run it in Docker
   pca logs <name> [-f] [--tail N]      tail a bot's logs (local bot.log, or the deployed container)
@@ -3065,7 +3092,8 @@ create flags:
   --digits <NN>    request a specific username number (mybot.NN); omit to auto-assign a free one
   --model <m>      pin the AI model, passed to the brain CLI's own model flag
                    (e.g. claude-haiku-4-5-20251001); saved to the bot, --model on run/deploy overrides
-  --greet          (run/deploy) the bot opens the chat with its owner on first start — proof of life
+  --greet-owner    (run/deploy) the bot opens the chat with its allowlisted owner(s) on first start — proof of life
+  --greet <who>    (run/deploy) the bot opens a chat with this username or address (comma-separate several), once ever; access is unchanged
   --no-register    create the identity locally without registering (finish later with pca register)
   --wait <secs>    how long to wait for on-chain confirmation (default 180)
   --network <ep>   target People network: devnet (default), paseo, sandbox (the local sandbox from pcs up), or a compatible full wss:// endpoint. Private named-testnet bots get automatic file-delivery setup and local allowance provisioning.
@@ -3109,13 +3137,13 @@ Bots live in ${BOTS_DIR} (override with PCA_BOTS_DIR).`);
 }
 
 // Which flags each command accepts. A flag not on the list is almost always a
-// typo (--modle) or a misplaced flag (--greet on create) — and silently
+// typo (--modle) or a misplaced flag (--greet-owner on create) — and silently
 // ignoring it means the user believes a setting took effect when it didn't.
 const COMMAND_FLAGS = {
   create: ["brain", "transport", "owner", "allow", "t3ams-peer-key", "t3ams-namespace", "t3ams-display-name", "t3ams-auto-accept-workspaces", "t3ams-no-auto-accept-workspaces", "public", "network", "sandbox-url", "endpoint", "backend", "username", "digits", "model", "port", "wait", "no-register"],
   register: ["username", "digits", "wait", "again", "new-number", "paid", "yes"],
-  run: ["model", "allowed-tools", "tool-scope", "greet"],
-  deploy: ["host", "harness", "anthropic-key", "openai-key", "openrouter-key", "gemini-key", "groq-key", "kimi-key", "allowed-tools", "tool-scope", "media-analyzer", "model", "dry-run", "remote-dir", "greet"],
+  run: ["model", "allowed-tools", "tool-scope", "greet-owner", "greet"],
+  deploy: ["host", "harness", "anthropic-key", "openai-key", "openrouter-key", "gemini-key", "groq-key", "kimi-key", "allowed-tools", "tool-scope", "media-analyzer", "model", "dry-run", "remote-dir", "greet-owner", "greet"],
   logs: ["host", "follow", "f", "tail"],
   status: ["host"],
   stop: ["host"],
@@ -3144,8 +3172,8 @@ try {
   switch (command) {
     case "create": await cmdCreate(arg, flags); break;
     case "register": await cmdRegister(arg, flags); break;
-    case "run": cmdRun(arg, flags); break;                 // spawns a child; manages its own exit
-    case "deploy": await cmdDeploy(arg, flags); break;
+    case "run": await resolveGreetTo(arg, flags); cmdRun(arg, flags); break; // spawns a child; manages its own exit
+    case "deploy": await resolveGreetTo(arg, flags); await cmdDeploy(arg, flags); break;
     case "logs": cmdLogs(arg, flags); break;
     case "status": await cmdStatus(arg, flags); break;
     case "stop": cmdStop(arg, flags); break;

@@ -64,7 +64,7 @@ own requests.
 
 ### Either side can initiate
 
-The bot can also open a chat (the `--greet` feature sends the owner a
+The bot can also open a chat (the `--greet-owner` feature sends the owner a
 first-contact request). As initiator it must handle the peer's
 `DeviceChatAccepted` reply, which advertises the peer's *device* encryption
 key — fold that into the session or the peer's device-channel replies go

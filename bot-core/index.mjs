@@ -27,6 +27,8 @@
 //   BOT_REQUEST_LOOKBACK_DAYS (7), BOT_REQUEST_FUTURE_DAYS (2), BOT_POLL_MS (2000),
 //   BOT_THINKING_TEXT + BOT_THINKING_AFTER_MS (5000) — ack sent if no reply by then,
 //   BOT_GREET (0; 1 = message allowlisted owners on first start) + BOT_GREET_TEXT,
+//   BOT_GREET_TO (comma-sep peer account hexes to open a chat with on start, once
+//   ever per peer, open or allowlisted bot; access is unchanged),
 //   BOT_SUBSCRIBE (1; 0 = poll-only), BOT_SWEEP_MS (30000, sweep cadence while the
 //   subscription is healthy), BOT_HEARTBEAT_MS (120000), BOT_PEER_IDENTIFIER_KEYS
 //   ("peerhex=containerhex,..." — pin 65-byte on-chain identifier-key
@@ -250,6 +252,7 @@ const replyChunkBytes = numberEnv("BOT_REPLY_CHUNK_BYTES", 4000, { min: 128, max
 // doesn't have to find and message the bot first. Only allowlisted peers are
 // ever greeted; an open bot has no owner to greet.
 const greet = env.BOT_GREET === "1" || env.BOT_GREET === "true";
+const greetTo = String(env.BOT_GREET_TO ?? "").split(",").map((s) => s.trim().replace(/^0x/i, "").toLowerCase()).filter((s) => /^[0-9a-f]{64}$/.test(s));
 const greetText = env.BOT_GREET_TEXT ?? `👋 ${env.BOT_USERNAME || "Your bot"} here — I'm alive! Say hi, or /help for what I can do.`;
 
 // Direct engine "brains": bot-core runs a headless coding-agent CLI (claude /
@@ -4645,14 +4648,16 @@ if ((env.BOT_SUBSCRIBE ?? "1") !== "0") {
   log("BOT_SUBSCRIBED", { heartbeatMs: numberEnv("BOT_HEARTBEAT_MS", 120_000, { min: 1000, max: 86_400_000 }) });
 }
 
-// Greet mode: open the chat with each allowlisted owner we've never talked to.
-// Runs after state restore (so greetedPeers/sessions are known) and after the
-// ingress is up (so the new session topics get subscribed).
-if (greet) {
-  if (allowedPeers.size === 0) {
-    log("BOT_GREET_SKIPPED", { note: "no allowlist — an open bot has no owner to greet" });
-  } else {
-    for (const peerHex of allowedPeers) {
+// Greet mode: open the chat with each allowlisted owner (BOT_GREET) and each
+// named peer (BOT_GREET_TO) we've never talked to. Runs after state restore
+// (so greetedPeers/sessions are known) and after the ingress is up (so the new
+// session topics get subscribed).
+if (greet || greetTo.length > 0) {
+  const targets = new Set([...(greet ? allowedPeers : []), ...greetTo]);
+  if (greet && allowedPeers.size === 0) log("BOT_GREET_SKIPPED", { note: "no allowlist — an open bot has no owner to greet; name someone with BOT_GREET_TO (pca --greet <who>)" });
+  {
+    for (const peerHex of targets) {
+      if (allowedPeers.size > 0 && !allowedPeers.has(peerHex)) { log("BOT_GREET_NOT_ALLOWED", { to: peerHex }); continue; } // their replies would be dropped
       if (greetedPeers.has(peerHex) || sessions.has(peerHex)) continue; // once ever, never into an existing thread
       try {
         const identifierKeyHex = await resolveIdentifierKey(peerHex);

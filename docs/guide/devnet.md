@@ -99,7 +99,7 @@ After registration:
 ```bash
 pca info devagent
 pca storage devagent status
-pca run devagent --greet
+pca run devagent --greet-owner
 ```
 
 `pca info` shows the selected network and registered identity. Private Devnet

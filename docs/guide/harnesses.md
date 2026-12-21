@@ -272,7 +272,7 @@ Related settings:
   peer is a bot and shows its own "working" state, so the placeholder appears
   only after 20 s. The bot sends no typing indicator unless `typing` is listed
   in `BOT_PROTOCOL_EXTENSIONS`.
-- `--greet` on `run`/`deploy` (env `BOT_GREET=1`, text via `BOT_GREET_TEXT`): the
+- `--greet-owner` on `run`/`deploy` (env `BOT_GREET=1`, text via `BOT_GREET_TEXT`): the
   bot messages each allowlisted owner it has never talked to on startup — once
   ever per owner, never into an existing thread. Works for any brain, including
   bridge mode.
