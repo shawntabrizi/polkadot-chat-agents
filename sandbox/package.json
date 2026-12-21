@@ -30,5 +30,8 @@
   "engines": {
     "node": ">=22"
   },
-  "license": "MIT"
+  "license": "MIT",
+  "overrides": {
+    "semver": "7.8.6"
+  }
 }
