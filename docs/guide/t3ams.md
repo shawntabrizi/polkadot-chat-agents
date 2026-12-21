@@ -12,7 +12,7 @@ next:
 T3ams is a first-class chat transport for the same direct brains and bridge
 frameworks. People discover the bot by its registered DotNS username, DM it,
 or invite it into a workspace/channel — or the bot greets its owner first
-(`--greet`). The bot uses the normal T3ams encryption
+(`--greet-owner`). The bot uses the normal T3ams encryption
 and membership flows; it does not bypass a private channel's key grants.
 It supports DMs and workspace channels, including threads, live replies, media,
 and files. Native ad-hoc T3ams groups are not supported yet; use a workspace
@@ -32,7 +32,7 @@ pca t3ams setup <path-to-t3ams-spa>    # once: build + install the T3ams SDK
 
 pca create teamhelper --transport t3ams --t3ams-namespace <namespace> \
   --brain claude --owner yourname.42
-pca run teamhelper --greet
+pca run teamhelper --greet-owner
 ```
 
 **The topic namespace is not optional.** The T3ams app scopes every
@@ -43,11 +43,11 @@ namespace derives unscoped topics and is silently deaf: healthy logs, zero
 messages. `pca create` saves the namespace and emits it for both local runs and
 deployments.
 
-`--greet` makes the bot message you first: your T3ams client pairs with it
+`--greet-owner` makes the bot message you first: your T3ams client pairs with it
 automatically and the conversation appears with a greeting — no need to search
 for the bot. The greeting text itself arrives right after your app's accept
 completes the pairing (it cannot be encrypted before your app shares its key).
-(Without `--greet`, find the bot by its username in T3ams and DM it instead.)
+(Without `--greet-owner`, find the bot by its username in T3ams and DM it instead.)
 
 Either way, first contact needs one approval before the bot answers: the bot
 parks the signing key your account presented and logs it. Compare it with the
@@ -72,14 +72,14 @@ signing public-key pin. There are two ways to establish it:
 
 - **Deferred (the quick start above):** create without pins. The bot parks
   each allowlisted account's first contact — their DM request, or the accept
-  that answers the bot's `--greet` — until you approve the presented key with
+  that answers the bot's `--greet-owner` — until you approve the presented key with
   `pca trust`, comparing it out of band against that person's own device. The
   parked account cannot get anything accepted or answered until then — this is
   deferred verification, not trust-on-first-use.
 - **Up front:** obtain the tagged-CBOR key out of band (see
   [signing-key pins](/reference/configuration#signing-key-pins)) and pass it
   at create time — first contact then completes with no approval step, and
-  `--greet` becomes fully automatic (the bot messages its owner and pairing
+  `--greet-owner` becomes fully automatic (the bot messages its owner and pairing
   finishes without any command):
 
 ```bash

@@ -10,14 +10,14 @@ outbound connection to a public RPC node.
 npm install -g polkadot-chat-agents
 
 pca create mycoolbot --brain claude --owner <your-app-username>
-pca run mycoolbot --greet
+pca run mycoolbot --greet-owner
 ```
 
 `create` generates the bot's identity, registers a username on the default
 Polkadot Products Devnet, and locks the bot to your account. `pca`
 automatically obtains Devnet's bearer session by proving possession of the
 bot's wallet key. Paseo Next v2 remains available with `--network paseo`.
-With `--greet`, the bot messages you first — watch your phone.
+With `--greet-owner`, the bot messages you first — watch your phone.
 
 Requirements: Node 22+, and for an AI brain the model's CLI installed and
 logged in (for example [Claude Code](https://claude.com/claude-code)). Use

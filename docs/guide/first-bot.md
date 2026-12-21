@@ -29,7 +29,7 @@ root and use `npm run pca -- <command> ...` in place of `pca <command> ...`.
 
 ```bash
 pca create mycoolbot --brain claude --owner <your-app-username-or-SS58-address>
-pca run mycoolbot --greet
+pca run mycoolbot --greet-owner
 ```
 
 Everything the bot prints is also written to `~/.pca/bots/mycoolbot/bot.log`, so
@@ -128,6 +128,6 @@ If a reply takes longer than about five seconds, the bot sends a configurable
 one message through progress into the final answer. Session state is persisted
 per bot, so conversations continue across restarts.
 
-`--greet` makes the bot message its owner first on startup — a proof of life, so
+`--greet-owner` makes the bot message its owner first on startup — a proof of life, so
 you don't have to find and message it. It greets each allowlisted owner once
 ever, never into an existing thread.

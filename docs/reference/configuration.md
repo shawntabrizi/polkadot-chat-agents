@@ -302,7 +302,8 @@ the username claim succeeds.
 |---|---|---|
 | `BOT_BRAIN` | `bridge` | `claude`\|`codex`\|`opencode`\|`kimi` (direct CLI), `bridge` (external harness), `echo` (test). **gen** |
 | `BOT_ACK_TEXT` | "Connecting you to the agent…" (bridge) | First-contact acknowledgement text, sent next to the accept. Empty (the default for every other brain) sends the accept alone. |
-| `BOT_GREET` | `0` | `1` = message allowlisted owners once on startup (proof of life). **gen when --greet** |
+| `BOT_GREET` | `0` | `1` = message allowlisted owners once on startup (proof of life). **gen when --greet-owner** |
+| `BOT_GREET_TO` | — | Comma-separated peer account hexes to open a chat with once on startup (open or allowlisted bot; access is unchanged). **gen when --greet** |
 | `BOT_GREET_TEXT` | auto | Custom greeting text. |
 
 ### State & durability
@@ -735,7 +736,7 @@ A pin can be established two ways:
 
 - **Deferred (default):** create the bot without `--t3ams-peer-key`. The
   transport parks an unpinned allowlisted account's first contact (their DM
-  request, or the accept answering the bot's `--greet`) — nothing from that
+  request, or the accept answering the bot's `--greet-owner`) — nothing from that
   account is accepted or answered — and logs `T3AMS_TRUST_PENDING` with the
   presented key. `pca trust <bot>` lists the
   parked keys; compare one against the key shown in the account holder's own

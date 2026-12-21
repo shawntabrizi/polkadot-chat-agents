@@ -2177,3 +2177,53 @@ describe("transport e2e", { concurrency: 8 }, () => {
     }
   });
 });
+
+describe("greet <who>", { concurrency: 2 }, () => {
+  // BOT_GREET_TO: the bot opens a chat with a named peer on start, once ever,
+  // and stays open to everyone else.
+  test("an open bot greets the named peer once and stays open to others", async () => {
+    const node = await startSandbox();
+    const alice = await startPersona(node, { name: "alice" });
+    const bob = await startPersona(node, { name: "bob" });
+    const stateDir = tmpState();
+    const extraEnv = { BOT_GREET_TO: alice.accountHex, BOT_GREET_TEXT: "hello alice" };
+    let bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv });
+    try {
+      await bot.waitFor((e) => e.event === "BOT_GREETED" && e.to === alice.accountHex, { label: "BOT_GREETED alice" });
+      const request = await waitFor(async () => (await alice.api("GET", "/personas/alice/requests?direction=incoming")).find((r) => r.welcomeMessage === "hello alice"), { label: "alice's incoming request" });
+      assert.equal(request.peer.replace(/^0x/, ""), BOT_ACCOUNT.replace(/^0x/, ""));
+      assert.deepEqual(await bob.api("GET", "/personas/bob/requests?direction=incoming"), [], "only alice is greeted");
+      // Access is unchanged: bob, not named, still chats with the open bot.
+      await bob.open("hi from bob");
+      await bob.reply((m) => textOf(m) === "Echo: hi from bob", { label: "the echo to bob" });
+      // Once ever: a restart does not greet alice again.
+      await bot.stop();
+      bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv });
+      await bot.waitFor((e) => e.event === "BOT_SUBSCRIBED", { label: "BOT_SUBSCRIBED after restart" });
+      await new Promise((r) => setTimeout(r, 1500));
+      assert.equal(bot.events.filter((e) => e.event === "BOT_GREETED").length, 0, "no second greeting");
+      assert.equal((await alice.api("GET", "/personas/alice/requests?direction=incoming")).length, 1);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  test("an allowlisted bot does not greet a peer outside its allowlist", async () => {
+    const node = await startSandbox();
+    const alice = await startPersona(node, { name: "alice" });
+    const bob = await startPersona(node, { name: "bob" });
+    const stateDir = tmpState();
+    const bot = await startBot({ endpoint: node.url, apiUrl: node.apiUrl, stateDir, extraEnv: { BOT_ALLOWED_PEERS: bob.accountHex, BOT_GREET_TO: alice.accountHex } });
+    try {
+      await bot.waitFor((e) => e.event === "BOT_GREET_NOT_ALLOWED" && e.to === alice.accountHex, { label: "BOT_GREET_NOT_ALLOWED" });
+      assert.equal(bot.events.filter((e) => e.event === "BOT_GREETED").length, 0);
+      assert.deepEqual(await alice.api("GET", "/personas/alice/requests?direction=incoming"), []);
+    } finally {
+      await bot.stop();
+      await node.close();
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+});

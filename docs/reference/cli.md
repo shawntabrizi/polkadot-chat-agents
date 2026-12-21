@@ -34,7 +34,8 @@ every command, including `project`, `model`, and `storage`.
 | `--public` | create | Allow anyone to message it (required for a paid brain left open). |
 | `--username <u>` / `--digits NN` | create | Network username base (six or more lowercase letters) / requested discriminator. Use a separate `--username` when the bot name has digits or hyphens other than its optional `.NN` suffix. |
 | `--model <m>` | create, run, deploy | Pin the model (saved at create; overrides per run/deploy). |
-| `--greet` | run, deploy | Message allowlisted owners once on startup. |
+| `--greet-owner` | run, deploy | Message allowlisted owners once on startup. |
+| `--greet <who>` | run, deploy | Open a chat with this username (`name.42`, a DotNS name) or address once on startup; comma-separate several. Works on an open bot and does not change who may message it. On an allowlisted bot, each person must be on the allowlist. |
 | `--network devnet` | create | Use Polkadot Products Devnet (the default). Username authentication and matching testnet file-delivery setup are automatic. |
 | `--network paseo` | create | Use Paseo Next v2. Its People, identity, Bulletin, HOP, and storage settings remain available as a complete named profile. |
 | `--no-register` | create | Create the identity locally; complete registration later with `pca register`. |

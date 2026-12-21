@@ -51,12 +51,12 @@ logged in.
 npm install -g polkadot-chat-agents
 
 pca create mycoolbot --brain claude --owner yourname.42
-pca run mycoolbot --greet
+pca run mycoolbot --greet-owner
 ```
 
 `create` generates the bot's identity, registers a username on the network,
 and prints a link. Open it — or search for the username in the Polkadot app —
-and send a message. `--greet` makes the bot message its owner first, as a
+and send a message. `--greet-owner` makes the bot message its owner first, as a
 proof of life.
 
 The default is Polkadot Products Devnet. `pca` automatically obtains the bearer
@@ -68,7 +68,7 @@ checkout, run `npm install` at the repo root and use
 
 The same flow works for [T3ams](https://www.shawntabrizi.com/polkadot-chat-agents/guide/t3ams)
 bots with `--transport t3ams` — one extra setup command (`pca t3ams setup`)
-installs the T3ams SDK, `--greet` works there too, and first contact gets a
+installs the T3ams SDK, `--greet-owner` works there too, and first contact gets a
 one-time `pca trust` approval.
 
 ## Documentation
