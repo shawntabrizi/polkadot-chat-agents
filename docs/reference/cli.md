@@ -104,10 +104,13 @@ pca register mycoolbot --paid
 
 - **Fee.** The runtime sets it (75 PAS on Paseo Next, 75 DOT on Polkadot,
   checked 2026-12-18). It goes to the lite people pot and is not refunded.
-  `pca` reads the fee, the balance and the limits first, and stops before it
-  pays if the chain would refuse.
-- **Mainnet.** On `--network polkadot`, and on any runtime that does not report
-  its fee, `pca` also needs `--yes`.
+  `pca` reads the limits, then dry-runs the real call (`DryRunApi`): the chain
+  reports the fee it would move, the transaction fee, or its refusal. `pca`
+  stops before it pays if the balance is too low or the chain would refuse.
+  Polkadot's runtime reports the fee nowhere else.
+- **Balance.** The fee, plus the existential deposit (the pallet keeps the
+  account alive), plus the transaction fee.
+- **Mainnet.** On `--network polkadot`, `pca` also needs `--yes`.
 - **Limits.** Above a threshold of lite people, the network accepts only a few
   paid registrations per period (10 per day on both networks). `pca` shows how
   many are left.

@@ -62,7 +62,7 @@ import {
   waitForAttestation,
   withTimeout,
 } from "./lib/register.mjs";
-import { buildPaidRegistration, encodeRegisterWithFeeCall, parsePaidUsername, readPaidRegistrationTerms, submitPaidRegistration } from "./lib/paid-registration.mjs";
+import { buildPaidRegistration, dryRunPaidRegistration, encodeRegisterWithFeeCall, parsePaidUsername, readPaidRegistrationTerms, submitPaidRegistration } from "./lib/paid-registration.mjs";
 import {
   TestnetAllowanceFinalizationUnknownError,
   ensureTestnetFileAllowance,
@@ -1276,9 +1276,9 @@ async function runRegistration(name, config, { secret, wantUsername, digits, wai
 
 // `pca register <bot> --paid`: PeopleLite.register_with_fee from the bot's own
 // account (lib/paid-registration.mjs). It spends the runtime's registration
-// fee, which is not refunded, so it runs only when asked for; on Polkadot, and
-// wherever the runtime does not report the fee, also only with --yes. It reads
-// the terms first and stops before paying when the chain would refuse.
+// fee, which is not refunded, so it runs only when asked for; on Polkadot also
+// only with --yes. It reads the terms, then dry-runs the real call (fee,
+// transaction fee, refusal) and stops before paying when the chain would refuse.
 const formatPlanck = (planck, decimals, symbol) => {
   const d = 10n ** BigInt(decimals);
   const whole = planck / d;
@@ -1321,36 +1321,51 @@ async function runPaidRegistration(name, config, { secret, flags }) {
 
     step(`Paid registration on ${config.networkProfile}: PeopleLite.register_with_fee`);
     note(`Account: ${config.address ?? config.account}`);
-    note(`Fee: ${terms.fee == null ? "not reported by this runtime (Polkadot's default is 75 DOT)" : money(terms.fee)}, paid to the lite people pot, not refunded.`);
-    if (username) note(`Username: ${username} (on the People chain)`);
-    else note("This runtime's paid registration takes no username.");
-    note("No dotNS name: the gateway reserves those for attested registrations only, so the app's search will not list the bot.");
-    if (terms.throttle?.throttled) note(`Network-wide limit: ${terms.throttle.left} paid registration(s) left in this period (resets in ${Math.ceil(terms.throttle.resetsInSecs / 3600)} h).`);
-
     if (terms.alreadyLite) { warn("This account is already a lite person; nothing to pay for."); return "failed"; }
     if (!terms.collectionCreated) { warn("This network has not created its lite people collection yet: the chain refuses every lite registration."); return "failed"; }
     if (terms.maxLitePeople != null && terms.litePeople >= terms.maxLitePeople) { warn(`The network is at its cap of ${terms.maxLitePeople} lite people.`); return "failed"; }
     if (terms.throttle?.throttled && terms.throttle.left === 0) { warn(`No paid registrations left in this period. Retry in about ${Math.ceil(terms.throttle.resetsInSecs / 3600)} h.`); return "failed"; }
     if (username && terms.usernameOwner) { warn(`${username} is taken on the People chain. Pick another:  pca register ${name} --paid --username ${username.split(".")[0]}.NN`); return "failed"; }
-    const margin = 10n ** BigInt(decimals); // one whole token for the transaction fee
-    if (terms.fee != null) {
-      const need = terms.fee + terms.existentialDeposit + margin;
-      if (terms.free < need) {
-        warn(`The account holds ${money(terms.free)}; it needs about ${money(need)} (fee + existential deposit + transaction fee).`);
-        note(`Send ${symbol} to ${config.address ?? config.account} on the ${config.networkProfile} People chain, then run this again.`);
-        return "failed";
-      }
-    }
-    if ((mainnet || terms.fee == null) && flags.yes !== true) {
-      warn(`This spends real ${symbol}${terms.fee == null ? " (amount not reported by the runtime)" : ` (${money(terms.fee)})`}. To go ahead:  pca register ${name} --paid${flags.username ? ` --username ${flags.username}` : ""} --yes`);
-      return "failed";
-    }
 
+    // Build the real call, then ask the chain what it would do with it: the
+    // fee it moves, the transaction fee, or its refusal. Nothing is paid yet.
     const signingContext = await withDirectory(config, (directory) => directory.signingContext());
     step("Building the lite person proof…");
     const registration = await buildPaidRegistration({ mnemonic: secret.mnemonic, username: terms.withUsername ? username : null, signingContext, bandersnatchBin: BANDERSNATCH_BIN });
     if (registration.account.toLowerCase() !== String(config.account).toLowerCase()) fail("The stored mnemonic does not match this bot's account.");
     const call = encodeRegisterWithFeeCall({ palletIndex: terms.palletIndex, callIndex: terms.callIndex, registration, withUsername: terms.withUsername });
+    step("Checking the registration with the chain (dry run, nothing is paid)…");
+    const dry = await dryRunPaidRegistration(api, call, config.account);
+    const fee = terms.fee ?? (dry.ok ? dry.fee : null);
+    const txFee = dry.txFee ?? 10n ** BigInt(decimals); // one whole token when the chain does not quote it
+
+    note(`Fee: ${fee == null ? "unknown (the dry run failed)" : money(fee)}, paid to the lite people pot, not refunded.${terms.fee == null && fee != null ? " (Read from the dry run.)" : ""}`);
+    if (dry.txFee != null) note(`Transaction fee: about ${money(dry.txFee)}`);
+    if (username) note(`Username: ${username} (on the People chain)`);
+    else note("This runtime's paid registration takes no username.");
+    note("No dotNS name: the gateway reserves those for attested registrations only, so the app's search will not list the bot.");
+    if (terms.throttle?.throttled) note(`Network-wide limit: ${terms.throttle.left} paid registration(s) left in this period (resets in ${Math.ceil(terms.throttle.resetsInSecs / 3600)} h).`);
+
+    const fundingNote = () => note(`Send ${symbol} to ${config.address ?? config.account} on the ${config.networkProfile} People chain, then run this again.`);
+    if (fee != null) {
+      // The pallet transfers with Preservation::Preserve: the account keeps its existential deposit.
+      const need = fee + terms.existentialDeposit + txFee;
+      if (terms.free < need) {
+        warn(`The account holds ${money(terms.free)}; it needs about ${money(need)} (fee + existential deposit + transaction fee).`);
+        fundingNote();
+        return "failed";
+      }
+    }
+    if (!dry.ok) {
+      warn(`The chain would refuse this registration: ${dry.error}`);
+      if (/^(Token|Balances)\./.test(dry.error)) fundingNote();
+      return "failed";
+    }
+    if (mainnet && flags.yes !== true) {
+      warn(`This spends real ${symbol} (${money(fee)}). To go ahead:  pca register ${name} --paid${flags.username ? ` --username ${flags.username}` : ""} --yes`);
+      return "failed";
+    }
+
     const { accountId, sign } = deriveIdentityKeys(secret.mnemonic);
     step("Submitting (waits for the best block, up to 60 s)…");
     const included = await submitPaidRegistration(api, call, { publicKey: accountId, sign });

@@ -27,7 +27,7 @@
 // (its defaults, polkadot-fellows/runtimes v2.7.2 parameters.rs: fee 75 DOT,
 // threshold 2,000, 10 per day, cap 10,000).
 
-import { ss58Address } from "@polkadot-labs/hdkd-helpers";
+import { ss58Address, ss58Decode } from "@polkadot-labs/hdkd-helpers";
 import { getPolkadotSigner } from "polkadot-api/signer";
 import { decAnyMetadata, unifyMetadata } from "@polkadot-api/substrate-bindings";
 import { getLookupFn } from "@polkadot-api/metadata-builders";
@@ -182,6 +182,46 @@ export async function readPaidRegistrationTerms(api, accountHex, { username = nu
   };
 }
 
+// A runtime DispatchError as "Pallet.Error" (Module), "Token.FundsUnavailable", or its type.
+export function dispatchErrorName(e) {
+  if (!e) return "unknown error";
+  if (e.type === "Module") return `${e.value?.type}.${e.value?.value?.type ?? "?"}`;
+  if (e.value?.type) return `${e.type}.${e.value.type}`;
+  return String(e.type ?? JSON.stringify(e));
+}
+const accountHexOf = (address) => bytesToHex(ss58Decode(String(address))[0]).toLowerCase();
+
+/**
+ * Read what the chain would do with the call, without submitting it:
+ * `DryRunApi.dry_run_call` from the candidate's signed origin, and
+ * `TransactionPaymentCallApi.query_call_info` for the transaction fee.
+ * `fee` is the sum of the `Balances.Transfer` events out of the candidate:
+ * the registration fee the pallet moves to its pot, even where the runtime
+ * reports the fee nowhere else (Polkadot 2007002). `error` is the runtime's
+ * refusal ("PeopleLite.PaidRegistrationLimitReached", "Token.FundsUnavailable"...).
+ */
+export async function dryRunPaidRegistration(api, callBytes, accountHex) {
+  const tx = await api.txFromCallData(callBytes);
+  const call = tx.decodedCall;
+  const origin = { type: "system", value: { type: "Signed", value: ss58Address(hexToBytes(accountHex), 42) } };
+  const [dry, info] = await Promise.all([
+    api.apis.DryRunApi.dry_run_call(origin, call, 5),
+    api.apis.TransactionPaymentCallApi.query_call_info(call, callBytes.length).catch(() => null),
+  ]);
+  const txFee = info?.partial_fee == null ? null : BigInt(info.partial_fee);
+  if (!dry?.success) return { ok: false, error: `dry run unavailable: ${dispatchErrorName(dry?.value)}`, fee: null, txFee };
+  const outcome = dry.value.execution_result;
+  if (!outcome?.success) return { ok: false, error: dispatchErrorName(outcome?.value?.error), fee: null, txFee };
+  const me = String(accountHex).toLowerCase();
+  let fee = 0n;
+  for (const e of dry.value.emitted_events ?? []) {
+    if (e.type !== "Balances" || e.value?.type !== "Transfer") continue;
+    const { from, amount } = e.value.value ?? {};
+    try { if (accountHexOf(from) === me) fee += BigInt(amount); } catch { /* not an address */ }
+  }
+  return { ok: true, error: null, fee, txFee };
+}
+
 /**
  * Submit the call signed by the bot's wallet pair; resolve at the best block.
  * Rejects with the runtime's error (e.g. PeopleLite.PaidRegistrationLimitReached).
@@ -196,8 +236,7 @@ export function submitPaidRegistration(api, callBytes, pair, { timeoutMs = 60_00
         next: (ev) => {
           if (ev.type !== "txBestBlocksState" || !ev.found) return;
           if (ev.ok) return done(resolve, { txHash: ev.txHash, block: ev.block });
-          const e = ev.dispatchError;
-          const name = e?.type === "Module" ? `${e.value?.type}.${e.value?.value?.type}` : JSON.stringify(e?.type ?? e);
+          const name = dispatchErrorName(ev.dispatchError);
           done(reject, Object.assign(new Error(`the chain refused the registration: ${name}`), { dispatchError: name }));
         },
         error: (err) => done(reject, err),
