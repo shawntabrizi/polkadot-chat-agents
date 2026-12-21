@@ -15,6 +15,20 @@ Install the `pca` command with Node.js 22 or newer:
 npm install -g polkadot-chat-agents
 ```
 
+On a system with Nix flakes enabled, you can instead run or install `pca` from
+a source checkout:
+
+```bash
+nix run .#pca -- --help
+nix build .#pca
+./result/bin/pca --version
+nix profile install .#pca
+```
+
+For development, `nix develop` supplies Node.js 22, npm, Git, and OpenSSH. Run
+`npm install` inside that shell to install the repository's JavaScript
+dependencies, then use `npm run pca -- <command> ...` or `npm test`.
+
 Install and sign in to the AI-agent CLI you want the bot to use before creating
 it: [Claude Code](https://code.claude.com/docs/en/setup),
 [Codex CLI](https://developers.openai.com/codex/cli/),

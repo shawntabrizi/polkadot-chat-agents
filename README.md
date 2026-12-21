@@ -66,6 +66,39 @@ v2 remains available with `pca create … --network paseo`. From a source
 checkout, run `npm install` at the repo root and use
 `npm run pca -- <command>` in place of `pca <command>`.
 
+### Nix
+
+On a system with Nix flakes enabled, run or install `pca` directly from a source
+checkout:
+
+```bash
+nix run .#pca -- --help
+nix build .#pca
+./result/bin/pca --version
+nix profile install .#pca
+```
+
+For development, `nix develop` provides Node.js 22, npm, Git, and OpenSSH. The
+normal npm commands then install the JavaScript dependencies and run the tests:
+
+```bash
+nix develop
+npm install
+npm test
+```
+
+The AI-agent CLI you select must still be installed and authenticated separately.
+
+When `bot-core/package-lock.json` changes, update the Nix dependency hash with:
+
+```bash
+nix run .#update-npm-deps
+```
+
+To enable the tracked pre-push hook, run `git config core.hooksPath .githooks`
+once in your checkout. The hook runs the updater before each push and stops the
+push if it changes `flake.nix`, so you can review and commit the new hash.
+
 The same flow works for [T3ams](https://www.shawntabrizi.com/polkadot-chat-agents/guide/t3ams)
 bots with `--transport t3ams` — one extra setup command (`pca t3ams setup`)
 installs the T3ams SDK, `--greet` works there too, and first contact gets a
