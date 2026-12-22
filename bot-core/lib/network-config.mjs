@@ -4,7 +4,6 @@
 
 const PEOPLE_ENDPOINTS = Object.freeze([
   "wss://people-paseo.rotko.net",
-  "wss://rpc.interweb-it.com/people-paseo",
   "wss://people-paseo.gatotech.network",
 ]);
 
@@ -82,7 +81,6 @@ export const POLKADOT = Object.freeze({
       "wss://bulletin.dpstk.de",
       "wss://bulletin.faradaynodes.com",
       "wss://bulletin-rpc.obis.dev",
-      "wss://rpc.interweb-it.com/bulletin-polkadot-col",
       "wss://bulletin.tservices.es:30549",
       "wss://bulletin.rubynodes.io",
       "wss://bulletin.amperfix.de",
